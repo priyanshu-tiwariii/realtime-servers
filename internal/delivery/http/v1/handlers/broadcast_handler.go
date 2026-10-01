@@ -1,0 +1,51 @@
+package handlers
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/havren/thaliq-realtime/internal/application/usecase"
+	"github.com/havren/thaliq-realtime/pkg/response"
+)
+
+// BroadcastPayload represents the incoming JSON contract for broadcast events.
+type BroadcastPayload struct {
+	Topic   string `json:"topic"`
+	Event   string `json:"event"`
+	Payload any    `json:"payload"`
+}
+
+// BroadcastHandler processes server-to-server broadcast dispatches.
+type BroadcastHandler struct {
+	useCase *usecase.BroadcastUseCase
+}
+
+// NewBroadcastHandler constructs a BroadcastHandler.
+func NewBroadcastHandler(uc *usecase.BroadcastUseCase) *BroadcastHandler {
+	return &BroadcastHandler{useCase: uc}
+}
+
+// ServeHTTP handles broadcast POST requests.
+func (h *BroadcastHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.Error(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	var req BroadcastPayload
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		response.Error(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+
+	delivered, timestamp, err := h.useCase.Execute(r.Context(), req.Topic, req.Event, req.Payload)
+	if err != nil {
+		response.Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	response.Success(w, map[string]any{
+		"delivered": delivered,
+		"timestamp": timestamp,
+	})
+}

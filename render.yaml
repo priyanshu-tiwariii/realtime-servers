@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: thaliq-realtime
+    runtime: docker
+    dockerfilePath: Dockerfile
+    dockerContext: .
+    plan: free
+    region: singapore
+    autoDeploy: true
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: ENVIRONMENT
+        value: "production"
+      - key: DATABASE_URL
+        sync: false
+      - key: API_SECRET
+        generateValue: true
+      - key: ALLOWED_ORIGINS
+        value: "*"
+      - key: SELF_PING_INTERVAL_SECS
+        value: "540"
+      - key: SELF_PING_URL
+        sync: false
