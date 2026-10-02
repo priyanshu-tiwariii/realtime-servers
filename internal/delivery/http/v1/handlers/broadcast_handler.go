@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/havren/thaliq-realtime/internal/application/usecase"
-	"github.com/havren/thaliq-realtime/pkg/response"
+	"github.com/havren/serva-realtime/internal/application/usecase"
+	"github.com/havren/serva-realtime/pkg/response"
 )
 
 // BroadcastPayload represents the incoming JSON contract for broadcast events.

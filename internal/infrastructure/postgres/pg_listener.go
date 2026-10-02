@@ -3,13 +3,15 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
 	"time"
 
-	"github.com/havren/thaliq-realtime/internal/application/ports"
-	"github.com/havren/thaliq-realtime/internal/domain"
+	"github.com/havren/serva-realtime/internal/application/ports"
+	"github.com/havren/serva-realtime/internal/domain"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -116,7 +118,7 @@ func (l *PostgresListener) run() {
 		}
 
 		log.Println("[pg-listener] Connecting to PostgreSQL...")
-		conn, err := pgconn.Connect(l.ctx, l.dbURL)
+		conn, err := pgx.Connect(l.ctx, l.dbURL)
 		if err != nil {
 			l.setConnected(false, err)
 			log.Printf("[pg-listener] Connection failed: %v. Retrying in %v...", err, backoff)
@@ -141,11 +143,11 @@ func (l *PostgresListener) run() {
 	}
 }
 
-func (l *PostgresListener) subscribeAll(conn *pgconn.PgConn) error {
+func (l *PostgresListener) subscribeAll(conn *pgx.Conn) error {
 	ctx, cancel := context.WithTimeout(l.ctx, 5*time.Second)
 	defer cancel()
 
-	_, err := conn.Exec(ctx, fmt.Sprintf("LISTEN %s;", internalWakeChannel)).ReadAll()
+	_, err := conn.Exec(ctx, fmt.Sprintf("LISTEN %s;", internalWakeChannel))
 	if err != nil {
 		return err
 	}
@@ -159,7 +161,7 @@ func (l *PostgresListener) subscribeAll(conn *pgconn.PgConn) error {
 
 	for _, ch := range toSub {
 		cmd := fmt.Sprintf("LISTEN %s;", sanitizeIdentifier(ch))
-		if _, err := conn.Exec(ctx, cmd).ReadAll(); err != nil {
+		if _, err := conn.Exec(ctx, cmd); err != nil {
 			log.Printf("[pg-listener] Failed to LISTEN on %s: %v", ch, err)
 		} else {
 			log.Printf("[pg-listener] Actively listening on Postgres channel: %s", ch)
@@ -169,7 +171,7 @@ func (l *PostgresListener) subscribeAll(conn *pgconn.PgConn) error {
 	return nil
 }
 
-func (l *PostgresListener) listenLoop(conn *pgconn.PgConn) {
+func (l *PostgresListener) listenLoop(conn *pgx.Conn) {
 	for {
 		select {
 		case <-l.ctx.Done():
@@ -187,7 +189,7 @@ func (l *PostgresListener) listenLoop(conn *pgconn.PgConn) {
 			if l.ctx.Err() != nil {
 				return
 			}
-			if pgconn.Timeout(err) {
+			if errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err) {
 				continue
 			}
 			log.Printf("[pg-listener] Connection error: %v", err)
@@ -202,7 +204,7 @@ func (l *PostgresListener) listenLoop(conn *pgconn.PgConn) {
 	}
 }
 
-func (l *PostgresListener) drainSubQueue(conn *pgconn.PgConn) {
+func (l *PostgresListener) drainSubQueue(conn *pgx.Conn) {
 	ctx, cancel := context.WithTimeout(l.ctx, 5*time.Second)
 	defer cancel()
 
@@ -210,7 +212,7 @@ func (l *PostgresListener) drainSubQueue(conn *pgconn.PgConn) {
 		select {
 		case ch := <-l.subQueue:
 			cmd := fmt.Sprintf("LISTEN %s;", sanitizeIdentifier(ch))
-			if _, err := conn.Exec(ctx, cmd).ReadAll(); err != nil {
+			if _, err := conn.Exec(ctx, cmd); err != nil {
 				log.Printf("[pg-listener] Failed to dynamically attach %s: %v", ch, err)
 			} else {
 				log.Printf("[pg-listener] Attached LISTEN to channel: %s", ch)

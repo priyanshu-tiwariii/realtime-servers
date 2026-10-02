@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/havren/thaliq-realtime/pkg/config"
+	"github.com/havren/serva-realtime/pkg/config"
 )
 
 // Server wraps http.Server with lifecycle controls.

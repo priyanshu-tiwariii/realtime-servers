@@ -1,10 +1,8 @@
-module github.com/havren/thaliq-realtime
+module github.com/havren/serva-realtime
 
 go 1.23
 
-require (
-	github.com/jackc/pgx/v5 v5.7.1
-)
+require github.com/jackc/pgx/v5 v5.7.1
 
 require (
 	github.com/jackc/pgpassfile v1.0.0 // indirect

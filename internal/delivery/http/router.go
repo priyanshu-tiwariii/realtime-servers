@@ -3,10 +3,10 @@ package http
 import (
 	"net/http"
 
-	"github.com/havren/thaliq-realtime/internal/application/usecase"
-	"github.com/havren/thaliq-realtime/internal/delivery/http/v1/handlers"
-	"github.com/havren/thaliq-realtime/internal/delivery/http/v1/middleware"
-	"github.com/havren/thaliq-realtime/pkg/config"
+	"github.com/havren/serva-realtime/internal/application/usecase"
+	"github.com/havren/serva-realtime/internal/delivery/http/v1/handlers"
+	"github.com/havren/serva-realtime/internal/delivery/http/v1/middleware"
+	"github.com/havren/serva-realtime/pkg/config"
 )
 
 // RouterDeps holds all usecase dependencies required to build the HTTP router.

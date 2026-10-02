@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/havren/thaliq-realtime/internal/application/ports"
-	"github.com/havren/thaliq-realtime/internal/application/usecase"
-	"github.com/havren/thaliq-realtime/pkg/response"
+	"github.com/havren/serva-realtime/internal/application/ports"
+	"github.com/havren/serva-realtime/internal/application/usecase"
+	"github.com/havren/serva-realtime/pkg/response"
 )
 
 // PushDispatchPayload represents the batch push dispatch request contract.
@@ -24,8 +24,8 @@ func NewPushHandler(uc *usecase.PushUseCase) *PushHandler {
 	return &PushHandler{useCase: uc}
 }
 
-// HandlePushDispatch processes POST /api/v1/push/dispatch.
-func (h *PushHandler) HandlePushDispatch(w http.ResponseWriter, r *http.Request) {
+// ServeHTTP processes POST /api/v1/push/dispatch.
+func (h *PushHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		response.Error(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -48,4 +48,9 @@ func (h *PushHandler) HandlePushDispatch(w http.ResponseWriter, r *http.Request)
 		"enqueued": enqueued,
 		"total":    len(req.Jobs),
 	})
+}
+
+// HandlePushDispatch delegates to ServeHTTP.
+func (h *PushHandler) HandlePushDispatch(w http.ResponseWriter, r *http.Request) {
+	h.ServeHTTP(w, r)
 }

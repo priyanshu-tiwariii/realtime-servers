@@ -1,6 +1,6 @@
 package ports
 
-import "github.com/havren/thaliq-realtime/internal/domain"
+import "github.com/havren/serva-realtime/internal/domain"
 
 // PresenceManager defines the contract for real-time table concurrency locks and presence.
 type PresenceManager interface {

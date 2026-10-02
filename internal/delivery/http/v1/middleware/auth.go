@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/havren/thaliq-realtime/pkg/response"
+	"github.com/havren/serva-realtime/pkg/response"
 )
 
 // RequireAPIKey protects administrative and internal endpoints against unauthorized access.

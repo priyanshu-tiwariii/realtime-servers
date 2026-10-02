@@ -10,20 +10,20 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/havren/thaliq-realtime/internal/application/usecase"
-	delivery "github.com/havren/thaliq-realtime/internal/delivery/http"
-	"github.com/havren/thaliq-realtime/internal/infrastructure/broker"
-	"github.com/havren/thaliq-realtime/internal/infrastructure/buffer"
-	"github.com/havren/thaliq-realtime/internal/infrastructure/pinger"
-	"github.com/havren/thaliq-realtime/internal/infrastructure/postgres"
-	"github.com/havren/thaliq-realtime/internal/infrastructure/presence"
-	"github.com/havren/thaliq-realtime/internal/infrastructure/push"
-	"github.com/havren/thaliq-realtime/pkg/config"
+	"github.com/havren/serva-realtime/internal/application/usecase"
+	delivery "github.com/havren/serva-realtime/internal/delivery/http"
+	"github.com/havren/serva-realtime/internal/infrastructure/broker"
+	"github.com/havren/serva-realtime/internal/infrastructure/buffer"
+	"github.com/havren/serva-realtime/internal/infrastructure/pinger"
+	"github.com/havren/serva-realtime/internal/infrastructure/postgres"
+	"github.com/havren/serva-realtime/internal/infrastructure/presence"
+	"github.com/havren/serva-realtime/internal/infrastructure/push"
+	"github.com/havren/serva-realtime/pkg/config"
 )
 
 func main() {
 	log.Println("==========================================================")
-	log.Println("  THALIQ REALTIME DISPATCH ENGINE")
+	log.Println("  SERVA REALTIME DISPATCH ENGINE")
 	log.Println("  Enterprise High-Speed Microservice (Go 1.23)")
 	log.Println("  Architecture: Clean / Hexagonal (Ports & Adapters)")
 	log.Println("==========================================================")

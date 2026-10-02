@@ -1,7 +1,7 @@
 package usecase
 
 import (
-	"github.com/havren/thaliq-realtime/internal/application/ports"
+	"github.com/havren/serva-realtime/internal/application/ports"
 )
 
 // PushUseCase orchestrates asynchronous web push notifications.

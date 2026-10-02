@@ -4,7 +4,7 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/havren/thaliq-realtime/pkg/response"
+	"github.com/havren/serva-realtime/pkg/response"
 )
 
 // Recoverer catches runtime panics and returns an internal server error response cleanly.

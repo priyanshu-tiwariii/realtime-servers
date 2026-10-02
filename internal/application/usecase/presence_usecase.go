@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/havren/thaliq-realtime/internal/application/ports"
-	"github.com/havren/thaliq-realtime/internal/domain"
+	"github.com/havren/serva-realtime/internal/application/ports"
+	"github.com/havren/serva-realtime/internal/domain"
 )
 
 // PresenceUseCase orchestrates table concurrency locks and real-time broadcasts.

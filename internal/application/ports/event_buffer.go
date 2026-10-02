@@ -1,6 +1,6 @@
 package ports
 
-import "github.com/havren/thaliq-realtime/internal/domain"
+import "github.com/havren/serva-realtime/internal/domain"
 
 // EventBuffer defines the contract for storing and querying a bounded history of events per topic.
 type EventBuffer interface {

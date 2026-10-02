@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/havren/thaliq-realtime/internal/application/ports"
+	"github.com/havren/serva-realtime/internal/application/ports"
 )
 
 // HTTPPinger implements ports.KeepAlivePinger via periodic HTTP requests.
@@ -69,7 +69,7 @@ func (p *HTTPPinger) ping(endpoint string) {
 		return
 	}
 
-	req.Header.Set("User-Agent", "Thaliq-KeepAlive/2.0")
+	req.Header.Set("User-Agent", "Serva-KeepAlive/2.0")
 
 	resp, err := p.client.Do(req)
 	if err != nil {

@@ -1,4 +1,4 @@
-# Thaliq Realtime Engine (Go Microservice)
+# Serva Realtime Engine (Go Microservice)
 
 Enterprise-grade, high-concurrency real-time event bus built in Go (Golang) designed to deploy seamlessly on **Render (Free Tier)**.
 
@@ -87,7 +87,7 @@ Ensure the `realtime-server/` directory is committed to your repository.
 1. Go to [dashboard.render.com](https://dashboard.render.com) and click **New +** -> **Web Service**.
 2. Connect your GitHub repository.
 3. Configure settings:
-   - **Name:** `thaliq-realtime`
+   - **Name:** `serva-realtime`
    - **Region:** Singapore (or the closest region to your Supabase PostgreSQL)
    - **Root Directory:** `realtime-server`
    - **Runtime:** `Docker`
@@ -100,7 +100,7 @@ Under the **Environment** tab on Render, add:
 | `DATABASE_URL` | `postgres://postgres.[ref]:[pass]@aws-0-[region].pooler.supabase.com:5432/postgres?sslmode=require` | Supabase direct or session pooling connection string (Port 5432) |
 | `API_SECRET` | *(Generate a 32-character hex secret)* | Secures the `POST /api/v1/broadcast` endpoint |
 | `ALLOWED_ORIGINS` | `https://your-vercel-domain.vercel.app,http://localhost:3000` | Allowed CORS origins for Next.js |
-| `SELF_PING_URL` | `https://thaliq-realtime.onrender.com` | Set this to your Render service URL once assigned |
+| `SELF_PING_URL` | `https://serva-realtime.onrender.com` | Set this to your Render service URL once assigned |
 | `SELF_PING_INTERVAL_SECS` | `540` | Pings every 9 minutes (keeps free tier awake 24/7) |
 
 Click **Deploy Web Service**.
@@ -113,11 +113,11 @@ In your Next.js project (`.env.local` and Vercel Environment Variables):
 
 ```bash
 # Point to your deployed Render URL
-NEXT_PUBLIC_REALTIME_URL=https://thaliq-realtime.onrender.com
+NEXT_PUBLIC_REALTIME_URL=https://serva-realtime.onrender.com
 
 # Server-side API secret matching the Go server
-REALTIME_SERVER_URL=https://thaliq-realtime.onrender.com
-REALTIME_SECRET=thaliq-super-secret-key-2026
+REALTIME_SERVER_URL=https://serva-realtime.onrender.com
+REALTIME_SECRET=serva-super-secret-key-2026
 ```
 
 ---

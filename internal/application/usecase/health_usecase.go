@@ -3,7 +3,7 @@ package usecase
 import (
 	"time"
 
-	"github.com/havren/thaliq-realtime/internal/application/ports"
+	"github.com/havren/serva-realtime/internal/application/ports"
 )
 
 // HealthReport encapsulates runtime diagnostics and subsystem states.

@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/havren/thaliq-realtime/internal/application/ports"
-	"github.com/havren/thaliq-realtime/internal/domain"
+	"github.com/havren/serva-realtime/internal/application/ports"
+	"github.com/havren/serva-realtime/internal/domain"
 )
 
 // BroadcastUseCase coordinates the validation and sub-millisecond distribution of events.

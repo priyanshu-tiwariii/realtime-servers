@@ -1,6 +1,6 @@
 package ports
 
-import "github.com/havren/thaliq-realtime/internal/domain"
+import "github.com/havren/serva-realtime/internal/domain"
 
 // BrokerStats encapsulates real-time broker telemetry.
 type BrokerStats struct {

@@ -1,16 +1,15 @@
 package handlers
 
 import (
-	"fmt"
 	"net/http"
 	"strconv"
 	"time"
 
-	"github.com/havren/thaliq-realtime/internal/application/usecase"
-	"github.com/havren/thaliq-realtime/internal/infrastructure/broker"
-	"github.com/havren/thaliq-realtime/pkg/response"
-	"github.com/havren/thaliq-realtime/pkg/sse"
-	"github.com/havren/thaliq-realtime/pkg/validator"
+	"github.com/havren/serva-realtime/internal/application/usecase"
+	"github.com/havren/serva-realtime/internal/infrastructure/broker"
+	"github.com/havren/serva-realtime/pkg/response"
+	"github.com/havren/serva-realtime/pkg/sse"
+	"github.com/havren/serva-realtime/pkg/validator"
 )
 
 // StreamHandler manages Server-Sent Events (SSE) connections.

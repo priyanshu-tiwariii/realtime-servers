@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: thaliq-realtime
+    name: serva-realtime
     runtime: docker
     dockerfilePath: Dockerfile
     dockerContext: .

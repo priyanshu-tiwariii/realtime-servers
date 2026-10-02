@@ -3,8 +3,8 @@ package handlers
 import (
 	"net/http"
 
-	"github.com/havren/thaliq-realtime/internal/application/usecase"
-	"github.com/havren/thaliq-realtime/pkg/response"
+	"github.com/havren/serva-realtime/internal/application/usecase"
+	"github.com/havren/serva-realtime/pkg/response"
 )
 
 // HealthHandler manages liveness and readiness diagnostic endpoints.
