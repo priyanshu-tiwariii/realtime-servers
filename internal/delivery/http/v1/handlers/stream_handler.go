@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/havren/serva-realtime/internal/application/usecase"
@@ -90,8 +91,20 @@ func (h *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Keep-alive heartbeat ticker to prevent proxy or edge timeouts
-	ticker := time.NewTicker(time.Duration(h.heartbeatSecs) * time.Second)
+	// 6. Adaptive Heartbeat & Keep-Alive Tuning
+	// Staff KDS / Waiter screens: 25-second keepalive (always-on displays)
+	// Customer phones: 45-second keepalive (Render's timeout is ~100s, saves 65% of write flushes)
+	clientType := r.URL.Query().Get("client_type")
+	heartbeatDuration := 25 * time.Second
+	if clientType == "customer" || strings.HasPrefix(channel, "session:") {
+		heartbeatDuration = 45 * time.Second
+	} else if clientType == "staff" || strings.HasPrefix(channel, "branch:") {
+		heartbeatDuration = 25 * time.Second
+	} else if h.heartbeatSecs > 0 {
+		heartbeatDuration = time.Duration(h.heartbeatSecs) * time.Second
+	}
+
+	ticker := time.NewTicker(heartbeatDuration)
 	defer ticker.Stop()
 
 	ping := sse.PingBytes()
