@@ -51,7 +51,8 @@ func (c *SSEClient) Enqueue(msg []byte) bool {
 	case c.send <- msg:
 		return true
 	default:
-		// Queue full - slow or hung client
+		// Reconnect and replay rather than silently losing a slow client's updates.
+		c.Close()
 		return false
 	}
 }

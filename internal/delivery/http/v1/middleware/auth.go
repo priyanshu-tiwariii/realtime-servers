@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"crypto/subtle"
 	"net/http"
 	"strings"
 
@@ -12,8 +13,7 @@ func RequireAPIKey(apiSecret string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if apiSecret == "" {
-				// Permissive mode in local development if secret unset
-				next.ServeHTTP(w, r)
+				response.Error(w, http.StatusServiceUnavailable, "API secret not configured")
 				return
 			}
 
@@ -29,7 +29,7 @@ func RequireAPIKey(apiSecret string) func(http.Handler) http.Handler {
 				token = r.URL.Query().Get("api_key")
 			}
 
-			if token != apiSecret {
+			if subtle.ConstantTimeCompare([]byte(token), []byte(apiSecret)) != 1 {
 				response.Error(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}

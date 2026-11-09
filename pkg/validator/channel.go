@@ -27,10 +27,5 @@ func ValidateChannel(channel string) error {
 		return nil
 	}
 
-	// Permissive fallback for custom namespaced topics (min 3, max 128 chars, alphanumeric + colons/hyphens)
-	if len(trimmed) >= 3 && len(trimmed) <= 128 && !strings.ContainsAny(trimmed, " \t\r\n;\"'`") {
-		return nil
-	}
-
 	return ErrInvalidChannelFormat
 }

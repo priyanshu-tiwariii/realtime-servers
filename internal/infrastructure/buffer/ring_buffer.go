@@ -2,6 +2,7 @@ package buffer
 
 import (
 	"sync"
+	"time"
 
 	"github.com/havren/serva-realtime/internal/application/ports"
 	"github.com/havren/serva-realtime/internal/domain"
@@ -40,6 +41,24 @@ func (r *RingBuffer) Add(event *domain.StreamEvent) {
 
 	buf, exists := r.buffers[event.Topic]
 	if !exists {
+		// Customer tokens create new topics over time. Bound total topics as well as events.
+		if len(r.buffers) >= 4096 {
+			var oldestTopic string
+			oldest := int64(1<<63 - 1)
+			for topic, events := range r.buffers {
+				if len(events) == 0 || events[len(events)-1].Timestamp < time.Now().Add(-15*time.Minute).UnixMilli() {
+					delete(r.buffers, topic)
+					continue
+				}
+				if events[len(events)-1].Timestamp < oldest {
+					oldestTopic = topic
+					oldest = events[len(events)-1].Timestamp
+				}
+			}
+			if len(r.buffers) >= 4096 {
+				delete(r.buffers, oldestTopic)
+			}
+		}
 		buf = make([]*domain.StreamEvent, 0, r.capacity)
 	}
 

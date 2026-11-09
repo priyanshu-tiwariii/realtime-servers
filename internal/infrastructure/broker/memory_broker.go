@@ -3,6 +3,7 @@ package broker
 import (
 	"log"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,7 +35,7 @@ func NewMemoryBroker(buffer ports.EventBuffer) *MemoryBroker {
 
 func (b *MemoryBroker) Register(client domain.Client) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	defer func() { b.mu.Unlock(); b.publishPresence(client.Channel()) }()
 
 	channel := client.Channel()
 	if _, exists := b.channels[channel]; !exists {
@@ -49,7 +50,7 @@ func (b *MemoryBroker) Register(client domain.Client) {
 
 func (b *MemoryBroker) Unregister(client domain.Client) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	defer func() { b.mu.Unlock(); b.publishPresence(client.Channel()) }()
 
 	if channel, ok := b.clients[client]; ok {
 		delete(b.clients, client)
@@ -64,13 +65,37 @@ func (b *MemoryBroker) Unregister(client domain.Client) {
 	}
 }
 
+func (b *MemoryBroker) publishPresence(channel string) {
+	parts := strings.Split(channel, ":")
+	if len(parts) != 3 || parts[0] != "branch" {
+		return
+	}
+	prefix := "branch:" + parts[1] + ":"
+	b.mu.RLock()
+	roles := []string{}
+	payload := map[string]any{"branchId": parts[1]}
+	for _, role := range []string{"kitchen", "waiter", "cashier"} {
+		online := len(b.channels[prefix+role]) > 0
+		payload[role+"Online"] = online
+		if online {
+			roles = append(roles, role)
+		}
+	}
+	b.mu.RUnlock()
+	payload["activeRoles"] = roles
+	for _, role := range []string{"kitchen", "waiter", "cashier"} {
+		b.Publish(domain.NewStreamEvent(prefix+role, "presence.update", payload))
+	}
+}
+
 func (b *MemoryBroker) Publish(event *domain.StreamEvent) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	// Assign the cursor at publication so concurrent producers cannot replay out of order.
+	event.Timestamp = domain.NextEventID()
 	if b.buffer != nil {
 		b.buffer.Add(event)
 	}
-
-	b.mu.RLock()
-	defer b.mu.RUnlock()
 
 	clients, exists := b.channels[event.Topic]
 	if !exists || len(clients) == 0 {

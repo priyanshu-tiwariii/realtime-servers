@@ -106,6 +106,9 @@ func (h *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ticker := time.NewTicker(heartbeatDuration)
 	defer ticker.Stop()
+	// Periodic reconnect obtains a fresh grant and authoritative snapshot after missed history.
+	lifetime := time.NewTimer(4 * time.Minute)
+	defer lifetime.Stop()
 
 	ping := sse.PingBytes()
 	ctx := r.Context()
@@ -116,6 +119,8 @@ func (h *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			// Client disconnected, closed browser tab, or network severed
+			return
+		case <-lifetime.C:
 			return
 		case <-doneChan:
 			return

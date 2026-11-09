@@ -33,7 +33,7 @@ func (h *BroadcastHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req BroadcastPayload
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
 		response.Error(w, http.StatusBadRequest, "invalid json payload")
 		return
 	}

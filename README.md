@@ -4,6 +4,14 @@ Enterprise-grade, high-concurrency real-time event bus built in Go (Golang) desi
 
 Provides sub-millisecond event fan-out for kitchen screens, waiter tablets, cashier boards, and customer order tracking screens without incurring serverless execution fees or paid WebSocket connection costs.
 
+### Current application integration
+
+Deploy the ticket-issuing Next.js app before deploying this service version. `/stream` requires a channel-scoped HMAC ticket from the app's `/api/realtime/access` endpoint; app cookies cannot authorize a separate hosting domain. Set `API_SECRET` to the app's `REALTIME_SECRET` and configure a direct/session-pool `DATABASE_URL` on port 5432. The database migration `20261108075827_tenant_module_configuration.sql` publishes scoped notifications on the permanent `serva_events` channel. Apply it before using this listener version.
+
+The public `/health` endpoint returns liveness only. `/api/v1/metrics` and branch presence require the API secret. Reconnects refresh authoritative state; the bounded in-memory event buffer is not a durable message queue. Active preparation continues after payment. Use an awake hosting instance for consistently low latency; a sleeping free instance cannot provide instant delivery.
+
+Verify changes with `go test ./...` and `go vet ./...`. Race detection additionally needs CGO and a C compiler.
+
 ---
 
 ## Architectural Principles (SOLID, Clean / Hexagonal)

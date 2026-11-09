@@ -39,3 +39,12 @@ func (uc *StreamUseCase) GetMissedEvents(topic string, sinceTimestamp int64) []*
 	}
 	return uc.broker.GetHistory(topic, sinceTimestamp)
 }
+
+func (uc *StreamUseCase) BranchPresence(branchID string) map[string]bool {
+	counts := uc.broker.Stats().ChannelBreakdown
+	return map[string]bool{
+		"kitchenOnline": counts["branch:"+branchID+":kitchen"] > 0,
+		"waiterOnline":  counts["branch:"+branchID+":waiter"] > 0,
+		"cashierOnline": counts["branch:"+branchID+":cashier"] > 0,
+	}
+}

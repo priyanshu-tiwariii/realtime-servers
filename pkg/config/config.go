@@ -69,6 +69,9 @@ func (c *Config) Validate() error {
 	if c.Port == "" {
 		return fmt.Errorf("PORT environment variable must not be empty")
 	}
+	if c.APISecret == "" {
+		return fmt.Errorf("API_SECRET must be set for authenticated streams and broadcasts")
+	}
 	return nil
 }
 

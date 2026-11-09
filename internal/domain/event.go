@@ -1,6 +1,25 @@
 package domain
 
-import "time"
+import (
+	"sync/atomic"
+	"time"
+)
+
+var lastEventID atomic.Int64
+
+// Millisecond-shaped but strictly increasing, including simultaneous publishes.
+func NextEventID() int64 {
+	for {
+		previous := lastEventID.Load()
+		next := time.Now().UnixMilli()
+		if next <= previous {
+			next = previous + 1
+		}
+		if lastEventID.CompareAndSwap(previous, next) {
+			return next
+		}
+	}
+}
 
 type PriorityLevel string
 
@@ -28,7 +47,7 @@ func NewStreamEvent(topic, event string, payload any) *StreamEvent {
 		Topic:     topic,
 		Event:     event,
 		Payload:   payload,
-		Timestamp: time.Now().UnixMilli(),
+		Timestamp: NextEventID(),
 		Priority:  PriorityNormal,
 	}
 }
@@ -45,7 +64,7 @@ func NewCriticalEvent(topic, event, sound string, vibratePattern []int, payload 
 		Topic:          topic,
 		Event:          event,
 		Payload:        payload,
-		Timestamp:      time.Now().UnixMilli(),
+		Timestamp:      NextEventID(),
 		Priority:       PriorityCritical,
 		Sound:          sound,
 		VibratePattern: vibratePattern,

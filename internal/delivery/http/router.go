@@ -7,6 +7,8 @@ import (
 	"github.com/havren/serva-realtime/internal/delivery/http/v1/handlers"
 	"github.com/havren/serva-realtime/internal/delivery/http/v1/middleware"
 	"github.com/havren/serva-realtime/pkg/config"
+	"github.com/havren/serva-realtime/pkg/response"
+	"github.com/havren/serva-realtime/pkg/validator"
 )
 
 // RouterDeps holds all usecase dependencies required to build the HTTP router.
@@ -25,13 +27,24 @@ func NewRouter(deps *RouterDeps) http.Handler {
 
 	// 1. Health & Readiness
 	healthHandler := handlers.NewHealthHandler(deps.HealthUseCase)
-	mux.Handle("GET /health", healthHandler)
-	mux.Handle("GET /healthz", healthHandler)
+	// Public liveness must not expose customer tokens from channel statistics.
+	liveness := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { response.Success(w, map[string]string{"status": "ok"}) })
+	mux.Handle("GET /health", liveness)
+	mux.Handle("GET /healthz", liveness)
+	mux.Handle("GET /api/v1/metrics", middleware.RequireAPIKey(deps.Config.APISecret)(healthHandler))
+	mux.Handle("GET /api/v1/branches/{branch}/presence", middleware.RequireAPIKey(deps.Config.APISecret)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		branch := r.PathValue("branch")
+		if validator.ValidateChannel("branch:"+branch+":cashier") != nil {
+			response.Error(w, 400, "invalid branch")
+			return
+		}
+		response.Success(w, deps.StreamUseCase.BranchPresence(branch))
+	})))
 
 	// 2. Server-Sent Events (both /stream and /api/stream supported)
 	streamHandler := handlers.NewStreamHandler(deps.StreamUseCase, deps.Config.HeartbeatSecs)
-	mux.Handle("GET /stream", streamHandler)
-	mux.Handle("GET /api/stream", streamHandler)
+	mux.Handle("GET /stream", middleware.RequireStreamTicket(deps.Config.APISecret)(streamHandler))
+	mux.Handle("GET /api/stream", middleware.RequireStreamTicket(deps.Config.APISecret)(streamHandler))
 
 	// 3. Fast-Path Broadcast API (protected with API secret)
 	broadcastHandler := handlers.NewBroadcastHandler(deps.BroadcastUseCase)
@@ -40,9 +53,9 @@ func NewRouter(deps *RouterDeps) http.Handler {
 	// 4. Live Table Presence & Lock Management (Uber-style concurrency)
 	if deps.PresenceUseCase != nil {
 		presenceHandler := handlers.NewPresenceHandler(deps.PresenceUseCase)
-		mux.HandleFunc("POST /api/v1/presence/lock", presenceHandler.HandleLock)
-		mux.HandleFunc("POST /api/v1/presence/unlock", presenceHandler.HandleUnlock)
-		mux.HandleFunc("GET /api/v1/presence", presenceHandler.HandleList)
+		mux.Handle("POST /api/v1/presence/lock", middleware.RequireAPIKey(deps.Config.APISecret)(http.HandlerFunc(presenceHandler.HandleLock)))
+		mux.Handle("POST /api/v1/presence/unlock", middleware.RequireAPIKey(deps.Config.APISecret)(http.HandlerFunc(presenceHandler.HandleUnlock)))
+		mux.Handle("GET /api/v1/presence", middleware.RequireAPIKey(deps.Config.APISecret)(http.HandlerFunc(presenceHandler.HandleList)))
 	}
 
 	// 5. Asynchronous Push Worker Pool (Zero-Wait Checkout)

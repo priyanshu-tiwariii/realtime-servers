@@ -16,23 +16,19 @@ import (
 )
 
 const (
-	internalWakeChannel = "_internal_pg_sync"
-	maxBackoff          = 30 * time.Second
+	maxBackoff = 30 * time.Second
 )
 
 // PostgresListener implements ports.DatabaseEventListener via pgconn.
 type PostgresListener struct {
-	dbURL      string
-	broker     ports.EventBroker
-	subMu      sync.RWMutex
-	channels   map[string]bool
-	subQueue   chan string
-	ctx        context.Context
-	cancel     context.CancelFunc
-	connected  bool
-	connMu     sync.RWMutex
-	lastErr    error
-	lastErrMu  sync.RWMutex
+	dbURL     string
+	broker    ports.EventBroker
+	ctx       context.Context
+	cancel    context.CancelFunc
+	connected bool
+	connMu    sync.RWMutex
+	lastErr   error
+	lastErrMu sync.RWMutex
 }
 
 var _ ports.DatabaseEventListener = (*PostgresListener)(nil)
@@ -41,12 +37,10 @@ var _ ports.DatabaseEventListener = (*PostgresListener)(nil)
 func NewPostgresListener(dbURL string, broker ports.EventBroker) *PostgresListener {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &PostgresListener{
-		dbURL:    dbURL,
-		broker:   broker,
-		channels: make(map[string]bool),
-		subQueue: make(chan string, 1024),
-		ctx:      ctx,
-		cancel:   cancel,
+		dbURL:  dbURL,
+		broker: broker,
+		ctx:    ctx,
+		cancel: cancel,
 	}
 }
 
@@ -59,26 +53,8 @@ func (l *PostgresListener) Start() {
 }
 
 func (l *PostgresListener) EnsureChannel(channel string) {
-	if l.dbURL == "" || channel == "" {
-		return
-	}
-
-	l.subMu.RLock()
-	alreadyListening := l.channels[channel]
-	l.subMu.RUnlock()
-
-	if alreadyListening {
-		return
-	}
-
-	l.subMu.Lock()
-	l.channels[channel] = true
-	l.subMu.Unlock()
-
-	select {
-	case l.subQueue <- channel:
-	default:
-	}
+	// All scoped envelopes arrive on one permanent subscription. No per-customer
+	// LISTEN statements, growing channel registry or attachment race is necessary.
 }
 
 func (l *PostgresListener) IsConnected() bool {
@@ -136,6 +112,9 @@ func (l *PostgresListener) run() {
 			_ = conn.Close(context.Background())
 			continue
 		}
+		for channel := range l.broker.Stats().ChannelBreakdown {
+			l.broker.Publish(domain.NewStreamEvent(channel, "resync", map[string]any{}))
+		}
 
 		l.listenLoop(conn)
 		_ = conn.Close(context.Background())
@@ -147,25 +126,9 @@ func (l *PostgresListener) subscribeAll(conn *pgx.Conn) error {
 	ctx, cancel := context.WithTimeout(l.ctx, 5*time.Second)
 	defer cancel()
 
-	_, err := conn.Exec(ctx, fmt.Sprintf("LISTEN %s;", internalWakeChannel))
+	_, err := conn.Exec(ctx, "LISTEN serva_events;")
 	if err != nil {
 		return err
-	}
-
-	l.subMu.RLock()
-	toSub := make([]string, 0, len(l.channels))
-	for ch := range l.channels {
-		toSub = append(toSub, ch)
-	}
-	l.subMu.RUnlock()
-
-	for _, ch := range toSub {
-		cmd := fmt.Sprintf("LISTEN %s;", sanitizeIdentifier(ch))
-		if _, err := conn.Exec(ctx, cmd); err != nil {
-			log.Printf("[pg-listener] Failed to LISTEN on %s: %v", ch, err)
-		} else {
-			log.Printf("[pg-listener] Actively listening on Postgres channel: %s", ch)
-		}
 	}
 
 	return nil
@@ -178,8 +141,6 @@ func (l *PostgresListener) listenLoop(conn *pgx.Conn) {
 			return
 		default:
 		}
-
-		l.drainSubQueue(conn)
 
 		waitCtx, cancel := context.WithTimeout(l.ctx, 30*time.Second)
 		notification, err := conn.WaitForNotification(waitCtx)
@@ -196,30 +157,11 @@ func (l *PostgresListener) listenLoop(conn *pgx.Conn) {
 			return
 		}
 
-		if notification == nil || notification.Channel == internalWakeChannel {
+		if notification == nil {
 			continue
 		}
 
 		l.handleNotification(notification)
-	}
-}
-
-func (l *PostgresListener) drainSubQueue(conn *pgx.Conn) {
-	ctx, cancel := context.WithTimeout(l.ctx, 5*time.Second)
-	defer cancel()
-
-	for {
-		select {
-		case ch := <-l.subQueue:
-			cmd := fmt.Sprintf("LISTEN %s;", sanitizeIdentifier(ch))
-			if _, err := conn.Exec(ctx, cmd); err != nil {
-				log.Printf("[pg-listener] Failed to dynamically attach %s: %v", ch, err)
-			} else {
-				log.Printf("[pg-listener] Attached LISTEN to channel: %s", ch)
-			}
-		default:
-			return
-		}
 	}
 }
 
@@ -230,6 +172,14 @@ func (l *PostgresListener) handleNotification(n *pgconn.Notification) {
 	var payloadMap map[string]any
 	if err := json.Unmarshal([]byte(raw), &payloadMap); err != nil {
 		payloadMap = map[string]any{"raw": raw}
+	}
+	if topic == "serva_events" {
+		scopedTopic, ok := payloadMap["_topic"].(string)
+		if !ok || scopedTopic == "" {
+			return
+		}
+		topic = scopedTopic
+		delete(payloadMap, "_topic")
 	}
 
 	eventName := "message"
@@ -245,10 +195,6 @@ func (l *PostgresListener) handleNotification(n *pgconn.Notification) {
 
 func (l *PostgresListener) Stop() {
 	l.cancel()
-}
-
-func sanitizeIdentifier(s string) string {
-	return `"` + s + `"`
 }
 
 func minDuration(a, b time.Duration) time.Duration {

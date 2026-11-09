@@ -6,6 +6,7 @@ import (
 
 	"github.com/havren/serva-realtime/internal/application/ports"
 	"github.com/havren/serva-realtime/internal/domain"
+	"github.com/havren/serva-realtime/pkg/validator"
 )
 
 // BroadcastUseCase coordinates the validation and sub-millisecond distribution of events.
@@ -26,10 +27,16 @@ func (uc *BroadcastUseCase) Execute(ctx context.Context, topic, event string, pa
 	if trimmedTopic == "" {
 		return 0, 0, domain.ErrTopicRequired
 	}
+	if err := validator.ValidateChannel(trimmedTopic); err != nil {
+		return 0, 0, err
+	}
 
 	trimmedEvent := strings.TrimSpace(event)
 	if trimmedEvent == "" {
 		trimmedEvent = "message"
+	}
+	if len(trimmedEvent) > 64 || strings.ContainsAny(trimmedEvent, "\r\n") {
+		return 0, 0, domain.ErrTopicRequired
 	}
 
 	streamEvent := domain.NewStreamEvent(trimmedTopic, trimmedEvent, payload)
