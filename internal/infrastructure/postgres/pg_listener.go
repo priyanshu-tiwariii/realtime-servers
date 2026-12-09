@@ -21,12 +21,13 @@ const (
 
 // PostgresListener implements ports.DatabaseEventListener via pgconn.
 type PostgresListener struct {
-	dbURL     string
-	broker    ports.EventBroker
-	ctx       context.Context
-	cancel    context.CancelFunc
-	connected bool
-	connMu    sync.RWMutex
+	dbURL      string
+	broker     ports.EventBroker
+	ctx        context.Context
+	cancel     context.CancelFunc
+	connected  bool
+	standingBy bool
+	connMu     sync.RWMutex
 	lastErr   error
 	lastErrMu sync.RWMutex
 	// LeaderKey enables session-scoped advisory leader election for shared delivery.
@@ -67,6 +68,13 @@ func (l *PostgresListener) IsConnected() bool {
 	return l.connected
 }
 
+// IsStandingBy reports whether the database is reachable while another replica holds the leader lock.
+func (l *PostgresListener) IsStandingBy() bool {
+	l.connMu.RLock()
+	defer l.connMu.RUnlock()
+	return l.standingBy
+}
+
 func (l *PostgresListener) LastError() string {
 	l.lastErrMu.RLock()
 	defer l.lastErrMu.RUnlock()
@@ -77,8 +85,13 @@ func (l *PostgresListener) LastError() string {
 }
 
 func (l *PostgresListener) setConnected(c bool, err error) {
+	l.setState(c, false, err)
+}
+
+func (l *PostgresListener) setState(connected, standingBy bool, err error) {
 	l.connMu.Lock()
-	l.connected = c
+	l.connected = connected
+	l.standingBy = standingBy
 	l.connMu.Unlock()
 
 	l.lastErrMu.Lock()
@@ -120,7 +133,7 @@ func (l *PostgresListener) run() {
 			leaseCancel()
 			if err != nil || !leader {
 				_ = conn.Close(context.Background())
-				l.setConnected(false, err)
+				l.setState(false, err == nil, err)
 				select {
 				case <-l.ctx.Done():
 					return
@@ -188,6 +201,17 @@ func (l *PostgresListener) listenLoop(conn *pgx.Conn) {
 				return
 			}
 			if errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err) {
+				// Keep NAT/pooler idle timers fresh and detect half-open TCP drops promptly.
+				pingCtx, pingCancel := context.WithTimeout(l.ctx, 5*time.Second)
+				pingErr := conn.Ping(pingCtx)
+				pingCancel()
+				if pingErr != nil {
+					if l.ctx.Err() != nil {
+						return
+					}
+					log.Printf("[pg-listener] Keepalive ping failed: %v", pingErr)
+					return
+				}
 				continue
 			}
 			log.Printf("[pg-listener] Connection error: %v", err)

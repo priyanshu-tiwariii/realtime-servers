@@ -30,6 +30,7 @@ type PickupRelay struct {
 	validated  time.Time
 	cursor     int64
 	revoked    map[string]pickupRevocation
+	wg         sync.WaitGroup
 }
 
 func NewPickupRelay(ctx context.Context, databaseURL string, events ports.EventBroker, pushURL, secret string) (*PickupRelay, error) {
@@ -47,7 +48,24 @@ func NewPickupRelay(ctx context.Context, databaseURL string, events ports.EventB
 		revoked:    make(map[string]pickupRevocation)}, nil
 }
 
-func (p *PickupRelay) Close() { p.pool.Close() }
+// Start launches background revocation tracking and pickup job dispatch.
+func (p *PickupRelay) Start(ctx context.Context, databaseURL string) {
+	p.wg.Add(2)
+	go func() {
+		defer p.wg.Done()
+		p.TrackRevocations(ctx)
+	}()
+	go func() {
+		defer p.wg.Done()
+		p.Dispatch(ctx, databaseURL)
+	}()
+}
+
+// Close waits for background pickup workers to stop before closing the pool.
+func (p *PickupRelay) Close() {
+	p.wg.Wait()
+	p.pool.Close()
+}
 
 func (p *PickupRelay) Allowed(g handlers.PickupGrant) bool {
 	p.mu.RLock()
@@ -196,6 +214,14 @@ func (p *PickupRelay) dispatch(ctx context.Context, databaseURL string) error {
 		if err != nil && !timedOut {
 			return err
 		}
+		if timedOut {
+			pingCtx, pingCancel := context.WithTimeout(ctx, 2*time.Second)
+			pingErr := listener.Ping(pingCtx)
+			pingCancel()
+			if pingErr != nil {
+				return pingErr
+			}
+		}
 	}
 	return ctx.Err()
 }
@@ -237,7 +263,7 @@ func (p *PickupRelay) drain(parent context.Context) (int, error) {
 	if err != nil {
 		return len(jobs), err
 	}
-	finish, stop := context.WithTimeout(parent, pickupFinishTimeout)
+	finish, stop := context.WithTimeout(context.WithoutCancel(parent), pickupFinishTimeout)
 	defer stop()
 	_, err = p.pool.Exec(finish, "select public.finish_waiter_pickup_event(r.id,r.lease_id,r.retry) from jsonb_to_recordset($1::jsonb) as r(id bigint,lease_id uuid,retry boolean)", results)
 	return len(jobs), err

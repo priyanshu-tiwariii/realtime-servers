@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -21,13 +22,15 @@ type Config struct {
 	RedisNamespace       string
 	EventRetention       int
 	ListenerLeaderKey    int64
+	PickupEventsEnabled  bool
+	PickupPushURL        string
 }
 
 // Load reads and parses configuration from environment variables with safe defaults.
 func Load() (*Config, error) {
 	port := getEnv("PORT", "8080")
-	dbURL := os.Getenv("DATABASE_URL")
-	apiSecret := os.Getenv("API_SECRET")
+	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	apiSecret := strings.TrimSpace(os.Getenv("API_SECRET"))
 	env := getEnv("ENVIRONMENT", "production")
 
 	originsRaw := getEnv("ALLOWED_ORIGINS", "*")
@@ -44,7 +47,7 @@ func Load() (*Config, error) {
 		heartbeatSecs = 15
 	}
 
-	selfPingURL := os.Getenv("SELF_PING_URL")
+	selfPingURL := strings.TrimSpace(os.Getenv("SELF_PING_URL"))
 	selfPingInterval := getEnvInt("SELF_PING_INTERVAL_SECS", 540) // 9 minutes
 	if selfPingInterval <= 60 {
 		selfPingInterval = 540
@@ -59,10 +62,12 @@ func Load() (*Config, error) {
 		SelfPingURL:          selfPingURL,
 		SelfPingIntervalSecs: selfPingInterval,
 		Environment:          env,
-		RedisURL:             os.Getenv("REDIS_URL"),
+		RedisURL:             strings.TrimSpace(os.Getenv("REDIS_URL")),
 		RedisNamespace:       getEnv("REDIS_NAMESPACE", "serva"),
 		EventRetention:       getEnvInt("EVENT_RETENTION", 10000),
 		ListenerLeaderKey:    int64(getEnvInt("LISTENER_LEADER_KEY", 7365821)),
+		PickupEventsEnabled:  strings.EqualFold(strings.TrimSpace(os.Getenv("PICKUP_EVENTS_ENABLED")), "true"),
+		PickupPushURL:        strings.TrimSpace(os.Getenv("PICKUP_PUSH_URL")),
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -82,6 +87,15 @@ func (c *Config) Validate() error {
 	}
 	if c.APISecret == "" {
 		return fmt.Errorf("API_SECRET must be set for authenticated streams and broadcasts")
+	}
+	if c.PickupEventsEnabled && c.DatabaseURL == "" {
+		return fmt.Errorf("DATABASE_URL must be set when PICKUP_EVENTS_ENABLED is true")
+	}
+	if c.PickupPushURL != "" {
+		parsed, err := url.Parse(c.PickupPushURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return fmt.Errorf("PICKUP_PUSH_URL must be an absolute http(s) URL")
+		}
 	}
 	return nil
 }

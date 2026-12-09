@@ -32,7 +32,7 @@ func (h *PushHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req PushDispatchPayload
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256*1024)).Decode(&req); err != nil {
 		response.Error(w, http.StatusBadRequest, "invalid json payload")
 		return
 	}

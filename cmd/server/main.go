@@ -85,15 +85,14 @@ func main() {
 	defer stopPickup()
 	var pickupStream *handlers.PickupStream
 	var pickupRelay *postgres.PickupRelay
-	if os.Getenv("PICKUP_EVENTS_ENABLED") == "true" {
+	if cfg.PickupEventsEnabled {
 		var err error
-		pickupRelay, err = postgres.NewPickupRelay(pickupCtx, cfg.DatabaseURL, eventBroker, os.Getenv("PICKUP_PUSH_URL"), cfg.APISecret)
+		pickupRelay, err = postgres.NewPickupRelay(pickupCtx, cfg.DatabaseURL, eventBroker, cfg.PickupPushURL, cfg.APISecret)
 		if err != nil {
-			log.Fatal("[main] invalid pickup relay configuration")
+			log.Fatalf("[main] invalid pickup relay configuration: %v", err)
 		}
 		pickupStream = &handlers.PickupStream{Access: pickupRelay, Branch: streamUseCase, Broker: eventBroker, Secret: cfg.APISecret}
-		go pickupRelay.TrackRevocations(pickupCtx)
-		go pickupRelay.Dispatch(pickupCtx, cfg.DatabaseURL)
+		pickupRelay.Start(pickupCtx, cfg.DatabaseURL)
 	}
 
 	// 4. Initialize Delivery Layer (HTTP Router & Server)

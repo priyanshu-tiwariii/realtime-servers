@@ -21,13 +21,19 @@ func NewStreamUseCase(broker ports.EventBroker, listener ports.DatabaseEventList
 
 // IsReady reports whether the relay can receive committed database events.
 func (uc *StreamUseCase) IsReady() bool {
-	if !uc.listener.IsConnected() {
+	if broker, ok := uc.broker.(interface{ IsHealthy() bool }); ok {
+		if !broker.IsHealthy() {
+			return false
+		}
+		if uc.listener.IsConnected() {
+			return true
+		}
+		if standby, ok := uc.listener.(interface{ IsStandingBy() bool }); ok {
+			return standby.IsStandingBy()
+		}
 		return false
 	}
-	if broker, ok := uc.broker.(interface{ IsHealthy() bool }); ok {
-		return broker.IsHealthy()
-	}
-	return true
+	return uc.listener.IsConnected()
 }
 
 // Subscribe registers a client with the broker and ensures the database is listening to the channel.
