@@ -2,9 +2,11 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/havren/serva-realtime/internal/application/usecase"
+	"github.com/havren/serva-realtime/internal/domain"
 	"github.com/havren/serva-realtime/pkg/response"
 )
 
@@ -40,6 +42,10 @@ func (h *BroadcastHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	delivered, timestamp, err := h.useCase.Execute(r.Context(), req.Topic, req.Event, req.Payload)
 	if err != nil {
+		if errors.Is(err, domain.ErrUnavailable) {
+			response.Error(w, http.StatusServiceUnavailable, "realtime temporarily unavailable; refresh state and retry")
+			return
+		}
 		response.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}

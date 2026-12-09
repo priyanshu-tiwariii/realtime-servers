@@ -29,6 +29,10 @@ type PostgresListener struct {
 	connMu    sync.RWMutex
 	lastErr   error
 	lastErrMu sync.RWMutex
+	// LeaderKey enables session-scoped advisory leader election for shared delivery.
+	LeaderKey int64
+	wg        sync.WaitGroup
+	startOnce sync.Once
 }
 
 var _ ports.DatabaseEventListener = (*PostgresListener)(nil)
@@ -49,7 +53,7 @@ func (l *PostgresListener) Start() {
 		log.Println("[pg-listener] Warning: DATABASE_URL not set. Running in standalone memory mode.")
 		return
 	}
-	go l.run()
+	l.startOnce.Do(func() { l.wg.Add(1); go func() { defer l.wg.Done(); l.run() }() })
 }
 
 func (l *PostgresListener) EnsureChannel(channel string) {
@@ -94,26 +98,59 @@ func (l *PostgresListener) run() {
 		}
 
 		log.Println("[pg-listener] Connecting to PostgreSQL...")
-		conn, err := pgx.Connect(l.ctx, l.dbURL)
+		connectCtx, connectCancel := context.WithTimeout(l.ctx, 5*time.Second)
+		conn, err := pgx.Connect(connectCtx, l.dbURL)
+		connectCancel()
 		if err != nil {
 			l.setConnected(false, err)
 			log.Printf("[pg-listener] Connection failed: %v. Retrying in %v...", err, backoff)
-			time.Sleep(backoff)
+			select {
+			case <-l.ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
 			backoff = minDuration(backoff*2, maxBackoff)
 			continue
 		}
 
+		if l.LeaderKey != 0 {
+			var leader bool
+			leaseCtx, leaseCancel := context.WithTimeout(l.ctx, 5*time.Second)
+			err = conn.QueryRow(leaseCtx, "SELECT pg_try_advisory_lock($1)", l.LeaderKey).Scan(&leader)
+			leaseCancel()
+			if err != nil || !leader {
+				_ = conn.Close(context.Background())
+				l.setConnected(false, err)
+				select {
+				case <-l.ctx.Done():
+					return
+				case <-time.After(time.Second):
+				}
+				continue
+			}
+		}
 		log.Println("[pg-listener] Connected to PostgreSQL. Registering LISTEN subscriptions...")
-		l.setConnected(true, nil)
 		backoff = 1 * time.Second
 
 		if err := l.subscribeAll(conn); err != nil {
+			l.setConnected(false, err)
 			log.Printf("[pg-listener] Subscription error: %v", err)
 			_ = conn.Close(context.Background())
+			select {
+			case <-l.ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			backoff = minDuration(backoff*2, maxBackoff)
 			continue
 		}
-		for channel := range l.broker.Stats().ChannelBreakdown {
-			l.broker.Publish(domain.NewStreamEvent(channel, "resync", map[string]any{}))
+		l.setConnected(true, nil)
+		if broker, ok := l.broker.(interface{ BroadcastResync() }); ok {
+			broker.BroadcastResync()
+		} else {
+			for channel := range l.broker.Stats().ChannelBreakdown {
+				l.broker.Publish(domain.NewStreamEvent(channel, "resync", map[string]any{}))
+			}
 		}
 
 		l.listenLoop(conn)
@@ -195,6 +232,7 @@ func (l *PostgresListener) handleNotification(n *pgconn.Notification) {
 
 func (l *PostgresListener) Stop() {
 	l.cancel()
+	l.wg.Wait()
 }
 
 func minDuration(a, b time.Duration) time.Duration {

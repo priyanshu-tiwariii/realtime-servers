@@ -23,7 +23,7 @@ func NewPresenceUseCase(presence ports.PresenceManager, broker ports.EventBroker
 }
 
 // AcquireTableLock attempts to obtain or refresh an exclusive lease on a dining table.
-func (uc *PresenceUseCase) AcquireTableLock(ctx context.Context, branchID, tableID, userID, userName, userRole string, ttlSeconds int) (*domain.TableLock, bool) {
+func (uc *PresenceUseCase) AcquireTableLock(ctx context.Context, branchID, tableID, userID, userName, userRole string, ttlSeconds int) (*domain.TableLock, bool, error) {
 	lock := domain.TableLock{
 		BranchID: branchID,
 		TableID:  tableID,
@@ -32,7 +32,17 @@ func (uc *PresenceUseCase) AcquireTableLock(ctx context.Context, branchID, table
 		UserRole: userRole,
 	}
 
-	effectiveLock, acquired := uc.presence.AcquireLock(lock, ttlSeconds)
+	var effectiveLock *domain.TableLock
+	var acquired bool
+	if manager, ok := uc.presence.(ports.CheckedPresenceManager); ok {
+		var err error
+		effectiveLock, acquired, err = manager.AcquireLockChecked(ctx, lock, ttlSeconds)
+		if err != nil {
+			return nil, false, err
+		}
+	} else {
+		effectiveLock, acquired = uc.presence.AcquireLock(lock, ttlSeconds)
+	}
 	if acquired {
 		// Broadcast to all waiters in branch immediately (<0.2ms)
 		topic := fmt.Sprintf("branch:%s:waiter", branchID)
@@ -40,12 +50,21 @@ func (uc *PresenceUseCase) AcquireTableLock(ctx context.Context, branchID, table
 		uc.broker.Publish(event)
 	}
 
-	return effectiveLock, acquired
+	return effectiveLock, acquired, nil
 }
 
 // ReleaseTableLock relinquishes the active lock on a table and notifies the branch.
-func (uc *PresenceUseCase) ReleaseTableLock(ctx context.Context, branchID, tableID, userID string) bool {
-	released := uc.presence.ReleaseLock(branchID, tableID, userID)
+func (uc *PresenceUseCase) ReleaseTableLock(ctx context.Context, branchID, tableID, userID string) (bool, error) {
+	var released bool
+	if manager, ok := uc.presence.(ports.CheckedPresenceManager); ok {
+		var err error
+		released, err = manager.ReleaseLockChecked(ctx, branchID, tableID, userID)
+		if err != nil {
+			return false, err
+		}
+	} else {
+		released = uc.presence.ReleaseLock(branchID, tableID, userID)
+	}
 	if released {
 		topic := fmt.Sprintf("branch:%s:waiter", branchID)
 		event := domain.NewStreamEvent(topic, "presence.table_unlocked", map[string]string{
@@ -56,10 +75,13 @@ func (uc *PresenceUseCase) ReleaseTableLock(ctx context.Context, branchID, table
 		uc.broker.Publish(event)
 	}
 
-	return released
+	return released, nil
 }
 
 // GetActiveBranchLocks lists all ongoing table locks in a branch.
-func (uc *PresenceUseCase) GetActiveBranchLocks(ctx context.Context, branchID string) []domain.TableLock {
-	return uc.presence.GetActiveLocks(branchID)
+func (uc *PresenceUseCase) GetActiveBranchLocks(ctx context.Context, branchID string) ([]domain.TableLock, error) {
+	if manager, ok := uc.presence.(ports.CheckedPresenceManager); ok {
+		return manager.GetActiveLocksChecked(ctx, branchID)
+	}
+	return uc.presence.GetActiveLocks(branchID), nil
 }

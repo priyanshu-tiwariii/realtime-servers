@@ -43,6 +43,9 @@ func (uc *HealthUseCase) Execute() HealthReport {
 	if !dbConnected && lastErr != "" {
 		status = "degraded"
 	}
+	if broker, ok := uc.broker.(interface{ IsHealthy() bool }); ok && !broker.IsHealthy() {
+		status = "degraded"
+	}
 
 	return HealthReport{
 		Status:    status,

@@ -2,7 +2,11 @@
 
 Enterprise-grade, high-concurrency real-time event bus built in Go (Golang) designed to deploy seamlessly on **Render (Free Tier)**.
 
-Provides sub-millisecond event fan-out for kitchen screens, waiter tablets, cashier boards, and customer order tracking screens without incurring serverless execution fees or paid WebSocket connection costs.
+Provides SSE event fan-out for kitchen screens, waiter tablets, cashier boards, and customer order tracking screens. Delivery latency and capacity depend on the deployment and must be measured under representative load.
+
+### Shared delivery and multiple instances
+
+Set `REDIS_URL` to enable Redis Streams distribution, shared table leases and expiring staff presence across instances. PostgreSQL advisory locking elects one database notification listener. Without Redis this remains a single-instance service. See [operations, guarantees, rollout and rollback](docs/realtime-operations.md) before enabling shared mode; clients must refresh authoritative state on `connected` and `resync`.
 
 ### Current application integration
 
@@ -109,7 +113,7 @@ Under the **Environment** tab on Render, add:
 | `API_SECRET` | *(Generate a 32-character hex secret)* | Secures the `POST /api/v1/broadcast` endpoint |
 | `ALLOWED_ORIGINS` | `https://your-vercel-domain.vercel.app,http://localhost:3000` | Allowed CORS origins for Next.js |
 | `SELF_PING_URL` | `https://serva-realtime.onrender.com` | Set this to your Render service URL once assigned |
-| `SELF_PING_INTERVAL_SECS` | `540` | Pings every 9 minutes (keeps free tier awake 24/7) |
+| `SELF_PING_INTERVAL_SECS` | `540` | Optional self-ping interval; use an always-awake instance for consistent service |
 
 Click **Deploy Web Service**.
 
@@ -132,8 +136,8 @@ REALTIME_SECRET=serva-super-secret-key-2026
 
 ## API Endpoints
 
-### 1. `GET /health` (Liveness & Metrics)
-Returns system status, active connection counts, channels, and memory allocations in `< 0.2ms`.
+### 1. Health and metrics
+`GET /health` and `/healthz` return public liveness only. `/readyz` returns 503 when observed dependency health is degraded. The following diagnostics are available from `GET /api/v1/metrics` with `Authorization: Bearer <API_SECRET>`:
 ```json
 {
   "database": {
@@ -156,13 +160,13 @@ Returns system status, active connection counts, channels, and memory allocation
 }
 ```
 
-### 2. `GET /stream?channel=branch:<branchId>:kitchen` (SSE)
+### 2. `GET /stream?channel=branch:<branchId>:kitchen&ticket=<scoped-ticket>` (SSE)
 High-throughput, persistent Server-Sent Events stream conforming to the W3C spec.
-- Sends 15-second heartbeat pings (`: ping\n\n`) to prevent proxy timeouts.
-- Emits events with zero serialization delay.
+- Sends heartbeat comments every 25 seconds for staff and 45 seconds for customer/session channels.
+- Reconnects after four minutes to refresh authorization. A reconnect sends `resync` after bounded replay; refresh authoritative state in response.
 
 ### 3. `POST /api/v1/broadcast` (Fast-Path Dispatch)
-Called by Next.js Server Actions for immediate zero-latency fan-out:
+Called by Next.js Server Actions for event fan-out after the business transaction commits:
 ```http
 POST /api/v1/broadcast
 Authorization: Bearer <API_SECRET>
@@ -177,5 +181,5 @@ Content-Type: application/json
   }
 }
 ```
-Delivers in `< 0.2ms`.
+In memory mode the response counts successful local enqueues. In shared mode success acknowledges the Redis append and `delivered` is zero because fan-out is asynchronous. This is not proof of browser receipt.
 # realtime-servers

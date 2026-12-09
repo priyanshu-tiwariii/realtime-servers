@@ -40,6 +40,10 @@ func (uc *BroadcastUseCase) Execute(ctx context.Context, topic, event string, pa
 	}
 
 	streamEvent := domain.NewStreamEvent(trimmedTopic, trimmedEvent, payload)
+	if publisher, ok := uc.broker.(ports.ReliablePublisher); ok {
+		delivered, err := publisher.PublishEvent(ctx, streamEvent)
+		return delivered, streamEvent.Timestamp, err
+	}
 	delivered := uc.broker.Publish(streamEvent)
 
 	return delivered, streamEvent.Timestamp, nil

@@ -19,6 +19,7 @@ type RouterDeps struct {
 	BroadcastUseCase *usecase.BroadcastUseCase
 	PresenceUseCase  *usecase.PresenceUseCase
 	PushUseCase      *usecase.PushUseCase
+	PickupStream     *handlers.PickupStream
 }
 
 // NewRouter constructs the complete HTTP handler pipeline.
@@ -31,6 +32,13 @@ func NewRouter(deps *RouterDeps) http.Handler {
 	liveness := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { response.Success(w, map[string]string{"status": "ok"}) })
 	mux.Handle("GET /health", liveness)
 	mux.Handle("GET /healthz", liveness)
+	mux.Handle("GET /readyz", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !deps.StreamUseCase.IsReady() {
+			response.Error(w, http.StatusServiceUnavailable, "not ready")
+			return
+		}
+		response.Success(w, map[string]string{"status": "ok"})
+	}))
 	mux.Handle("GET /api/v1/metrics", middleware.RequireAPIKey(deps.Config.APISecret)(healthHandler))
 	mux.Handle("GET /api/v1/branches/{branch}/presence", middleware.RequireAPIKey(deps.Config.APISecret)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		branch := r.PathValue("branch")
@@ -45,6 +53,11 @@ func NewRouter(deps *RouterDeps) http.Handler {
 	streamHandler := handlers.NewStreamHandler(deps.StreamUseCase, deps.Config.HeartbeatSecs)
 	mux.Handle("GET /stream", middleware.RequireStreamTicket(deps.Config.APISecret)(streamHandler))
 	mux.Handle("GET /api/stream", middleware.RequireStreamTicket(deps.Config.APISecret)(streamHandler))
+	mux.Handle("GET /staff/stream", middleware.RequireStaffStreamTicket(deps.Config.APISecret)(handlers.NewStaffStreamHandler(deps.StreamUseCase)))
+	if deps.PickupStream != nil {
+		mux.Handle("GET /staff/pickup-stream", deps.PickupStream)
+		mux.HandleFunc("POST /staff/pickup-stream/renew", deps.PickupStream.Renew)
+	}
 
 	// 3. Fast-Path Broadcast API (protected with API secret)
 	broadcastHandler := handlers.NewBroadcastHandler(deps.BroadcastUseCase)

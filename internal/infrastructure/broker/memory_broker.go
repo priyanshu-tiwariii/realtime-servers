@@ -1,10 +1,12 @@
 package broker
 
 import (
+	"hash/fnv"
 	"log"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/havren/serva-realtime/internal/application/ports"
@@ -14,28 +16,60 @@ import (
 
 // MemoryBroker implements ports.EventBroker using in-memory concurrent primitives.
 type MemoryBroker struct {
-	mu        sync.RWMutex
-	channels  map[string]map[domain.Client]bool
-	clients   map[domain.Client]string
-	buffer    ports.EventBuffer
-	startTime time.Time
+	mu               sync.RWMutex
+	channels         map[string]map[domain.Client]bool
+	clients          map[domain.Client]string
+	buffer           ports.EventBuffer
+	startTime        time.Time
+	shards           []*MemoryBroker
+	suppressPresence bool
+	closed           bool
+	published        atomic.Uint64
+	failedEnqueues   atomic.Uint64
 }
 
 var _ ports.EventBroker = (*MemoryBroker)(nil)
 
 // NewMemoryBroker constructs an in-memory event broker with ring buffer history.
 func NewMemoryBroker(buffer ports.EventBuffer) *MemoryBroker {
+	b := &MemoryBroker{buffer: buffer, startTime: time.Now()}
+	for i := 0; i < 64; i++ {
+		b.shards = append(b.shards, newShard(buffer))
+	}
+	return b
+}
+
+func newShard(buffer ports.EventBuffer) *MemoryBroker {
 	return &MemoryBroker{
-		channels:  make(map[string]map[domain.Client]bool),
-		clients:   make(map[domain.Client]string),
-		buffer:    buffer,
-		startTime: time.Now(),
+		channels:         make(map[string]map[domain.Client]bool),
+		clients:          make(map[domain.Client]string),
+		buffer:           buffer,
+		startTime:        time.Now(),
+		suppressPresence: true,
 	}
 }
 
+func (b *MemoryBroker) shard(topic string) *MemoryBroker {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(topic))
+	return b.shards[h.Sum32()%uint32(len(b.shards))]
+}
+func (b *MemoryBroker) DisableLocalPresence() { b.suppressPresence = true }
+
 func (b *MemoryBroker) Register(client domain.Client) {
+	if len(b.shards) > 0 {
+		b.shard(client.Channel()).Register(client)
+		if !b.suppressPresence {
+			b.publishPresence(client.Channel())
+		}
+		return
+	}
 	b.mu.Lock()
-	defer func() { b.mu.Unlock(); b.publishPresence(client.Channel()) }()
+	defer b.mu.Unlock()
+	if b.closed {
+		client.Close()
+		return
+	}
 
 	channel := client.Channel()
 	if _, exists := b.channels[channel]; !exists {
@@ -45,12 +79,18 @@ func (b *MemoryBroker) Register(client domain.Client) {
 	b.channels[channel][client] = true
 	b.clients[client] = channel
 
-	log.Printf("[broker] Client %s subscribed to channel %s (total clients: %d)", client.ID()[:8], channel, len(b.clients))
 }
 
 func (b *MemoryBroker) Unregister(client domain.Client) {
+	if len(b.shards) > 0 {
+		b.shard(client.Channel()).Unregister(client)
+		if !b.suppressPresence {
+			b.publishPresence(client.Channel())
+		}
+		return
+	}
 	b.mu.Lock()
-	defer func() { b.mu.Unlock(); b.publishPresence(client.Channel()) }()
+	defer b.mu.Unlock()
 
 	if channel, ok := b.clients[client]; ok {
 		delete(b.clients, client)
@@ -61,7 +101,6 @@ func (b *MemoryBroker) Unregister(client domain.Client) {
 			}
 		}
 		client.Close()
-		log.Printf("[broker] Client %s unsubscribed from %s (remaining: %d)", client.ID()[:8], channel, len(b.clients))
 	}
 }
 
@@ -71,29 +110,57 @@ func (b *MemoryBroker) publishPresence(channel string) {
 		return
 	}
 	prefix := "branch:" + parts[1] + ":"
-	b.mu.RLock()
 	roles := []string{}
 	payload := map[string]any{"branchId": parts[1]}
 	for _, role := range []string{"kitchen", "waiter", "cashier"} {
-		online := len(b.channels[prefix+role]) > 0
+		online := b.channelCount(prefix+role) > 0
 		payload[role+"Online"] = online
 		if online {
 			roles = append(roles, role)
 		}
 	}
-	b.mu.RUnlock()
 	payload["activeRoles"] = roles
 	for _, role := range []string{"kitchen", "waiter", "cashier"} {
 		b.Publish(domain.NewStreamEvent(prefix+role, "presence.update", payload))
 	}
 }
 
+func (b *MemoryBroker) channelCount(topic string) int {
+	if len(b.shards) > 0 {
+		return b.shard(topic).channelCount(topic)
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return len(b.channels[topic])
+}
+
 func (b *MemoryBroker) Publish(event *domain.StreamEvent) int {
+	return b.publish(event, false)
+}
+
+// PublishAssigned preserves the cursor assigned by the shared stream.
+func (b *MemoryBroker) PublishAssigned(event *domain.StreamEvent) int {
+	return b.publish(event, true)
+}
+
+func (b *MemoryBroker) publish(event *domain.StreamEvent, assigned bool) int {
+	if event == nil {
+		return 0
+	}
+	if len(b.shards) > 0 {
+		return b.shard(event.Topic).publish(event, assigned)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return 0
+	}
+	b.published.Add(1)
 	// Assign the cursor at publication so concurrent producers cannot replay out of order.
-	event.Timestamp = domain.NextEventID()
-	if b.buffer != nil {
+	if !assigned {
+		event.Timestamp = domain.NextEventID()
+	}
+	if b.buffer != nil && event.Event != "pickup.offer" && event.Event != "pickup.renew" && event.Event != "pickup.patch" {
 		b.buffer.Add(event)
 	}
 
@@ -116,6 +183,8 @@ func (b *MemoryBroker) Publish(event *domain.StreamEvent) int {
 	for client := range clients {
 		if client.Enqueue(rawBytes) {
 			delivered++
+		} else {
+			b.failedEnqueues.Add(1)
 		}
 	}
 
@@ -130,6 +199,24 @@ func (b *MemoryBroker) GetHistory(topic string, sinceTimestamp int64) []*domain.
 }
 
 func (b *MemoryBroker) Stats() ports.BrokerStats {
+	if len(b.shards) > 0 {
+		stats := ports.BrokerStats{ChannelBreakdown: map[string]int{}, UptimeSeconds: int64(time.Since(b.startTime).Seconds()), Goroutines: runtime.NumGoroutine()}
+		for _, shard := range b.shards {
+			stats.PublishedEvents += shard.published.Load()
+			stats.FailedEnqueues += shard.failedEnqueues.Load()
+			shard.mu.RLock()
+			for topic, clients := range shard.channels {
+				stats.ChannelBreakdown[topic] = len(clients)
+				stats.TotalConnections += len(clients)
+			}
+			shard.mu.RUnlock()
+		}
+		stats.ActiveChannels = len(stats.ChannelBreakdown)
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		stats.MemoryAllocMB = float64(m.Alloc) / 1024 / 1024
+		return stats
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
@@ -152,10 +239,19 @@ func (b *MemoryBroker) Stats() ports.BrokerStats {
 }
 
 func (b *MemoryBroker) Close() {
+	if len(b.shards) > 0 {
+		for _, shard := range b.shards {
+			shard.Close()
+		}
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.closed = true
 
-	log.Printf("[broker] Closing all %d client connections...", len(b.clients))
+	if len(b.clients) > 0 {
+		log.Printf("[broker] Closing %d client connections...", len(b.clients))
+	}
 	for client := range b.clients {
 		client.Close()
 	}

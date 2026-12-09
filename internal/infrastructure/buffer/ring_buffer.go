@@ -14,7 +14,13 @@ const defaultRingCapacity = 50
 type RingBuffer struct {
 	mu       sync.RWMutex
 	capacity int
-	buffers  map[string][]*domain.StreamEvent
+	buffers  map[string]*topicBuffer
+}
+
+type topicBuffer struct {
+	events  []*domain.StreamEvent
+	head    int
+	touched time.Time
 }
 
 var _ ports.EventBuffer = (*RingBuffer)(nil)
@@ -26,7 +32,7 @@ func NewRingBuffer(capacity int) *RingBuffer {
 	}
 	return &RingBuffer{
 		capacity: capacity,
-		buffers:  make(map[string][]*domain.StreamEvent),
+		buffers:  make(map[string]*topicBuffer),
 	}
 }
 
@@ -40,34 +46,36 @@ func (r *RingBuffer) Add(event *domain.StreamEvent) {
 	defer r.mu.Unlock()
 
 	buf, exists := r.buffers[event.Topic]
+	now := time.Now()
 	if !exists {
 		// Customer tokens create new topics over time. Bound total topics as well as events.
 		if len(r.buffers) >= 4096 {
 			var oldestTopic string
-			oldest := int64(1<<63 - 1)
+			var oldest time.Time
 			for topic, events := range r.buffers {
-				if len(events) == 0 || events[len(events)-1].Timestamp < time.Now().Add(-15*time.Minute).UnixMilli() {
+				if len(events.events) == 0 || events.touched.Before(now.Add(-15*time.Minute)) {
 					delete(r.buffers, topic)
 					continue
 				}
-				if events[len(events)-1].Timestamp < oldest {
+				if oldest.IsZero() || events.touched.Before(oldest) {
 					oldestTopic = topic
-					oldest = events[len(events)-1].Timestamp
+					oldest = events.touched
 				}
 			}
 			if len(r.buffers) >= 4096 {
 				delete(r.buffers, oldestTopic)
 			}
 		}
-		buf = make([]*domain.StreamEvent, 0, r.capacity)
+		buf = &topicBuffer{events: make([]*domain.StreamEvent, 0, r.capacity)}
 	}
 
-	if len(buf) >= r.capacity {
-		// Evict oldest (FIFO)
-		buf = append(buf[1:], event)
+	if len(buf.events) >= r.capacity {
+		buf.events[buf.head] = event
+		buf.head = (buf.head + 1) % r.capacity
 	} else {
-		buf = append(buf, event)
+		buf.events = append(buf.events, event)
 	}
+	buf.touched = now
 
 	r.buffers[event.Topic] = buf
 }
@@ -78,12 +86,13 @@ func (r *RingBuffer) GetSince(topic string, sinceTimestamp int64) []*domain.Stre
 	defer r.mu.RUnlock()
 
 	buf, exists := r.buffers[topic]
-	if !exists || len(buf) == 0 {
+	if !exists || len(buf.events) == 0 {
 		return nil
 	}
 
-	result := make([]*domain.StreamEvent, 0, len(buf))
-	for _, ev := range buf {
+	result := make([]*domain.StreamEvent, 0, len(buf.events))
+	for i := range buf.events {
+		ev := buf.events[(buf.head+i)%len(buf.events)]
 		if ev.Timestamp > sinceTimestamp {
 			result = append(result, ev)
 		}

@@ -1,6 +1,14 @@
 package ports
 
-import "github.com/havren/serva-realtime/internal/domain"
+import (
+	"context"
+	"github.com/havren/serva-realtime/internal/domain"
+)
+
+// ReliablePublisher reports shared infrastructure failures to callers.
+type ReliablePublisher interface {
+	PublishEvent(context.Context, *domain.StreamEvent) (int, error)
+}
 
 // BrokerStats encapsulates real-time broker telemetry.
 type BrokerStats struct {
@@ -10,6 +18,8 @@ type BrokerStats struct {
 	UptimeSeconds    int64          `json:"uptime_seconds"`
 	Goroutines       int            `json:"goroutines"`
 	MemoryAllocMB    float64        `json:"memory_alloc_mb"`
+	PublishedEvents  uint64         `json:"published_events"`
+	FailedEnqueues   uint64         `json:"failed_enqueues"`
 }
 
 // EventBroker defines the port for managing client subscribers and event dispatching.

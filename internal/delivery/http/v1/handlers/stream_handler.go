@@ -35,10 +35,19 @@ func (h *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	flusher, ok := w.(http.Flusher)
+	_, ok := w.(http.Flusher)
 	if !ok {
 		response.Error(w, http.StatusInternalServerError, "streaming unsupported by runtime")
 		return
+	}
+	controller := http.NewResponseController(w)
+	write := func(data []byte) error {
+		_ = controller.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		defer controller.SetWriteDeadline(time.Time{})
+		if _, err := w.Write(data); err != nil {
+			return err
+		}
+		return controller.Flush()
 	}
 
 	// 1. Extract Last-Event-ID for delta sync (Uber Resume Protocol)
@@ -64,12 +73,12 @@ func (h *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 4. Send initial handshake
 	handshake := sse.FormatHandshake(channel, time.Now().UnixMilli())
-	if _, err := w.Write(handshake); err != nil {
+	if err := write(handshake); err != nil {
 		return
 	}
-	flusher.Flush()
 
 	// 5. Uber Resume Protocol: Replay missed events during temporary Wi-Fi/cellular drops
+	replayedThrough := int64(0)
 	if lastEventID > 0 {
 		missedEvents := h.useCase.GetMissedEvents(channel, lastEventID)
 		for _, ev := range missedEvents {
@@ -82,12 +91,14 @@ func (h *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				ev.RequireAck,
 				ev.Payload,
 			)
-			if _, err := w.Write(raw); err != nil {
+			if err := write(raw); err != nil {
 				return
 			}
+			replayedThrough = ev.Timestamp
 		}
-		if len(missedEvents) > 0 {
-			flusher.Flush()
+		// Retention is bounded; a reconnect must refresh authoritative state.
+		if err := write([]byte("event: resync\ndata: {}\n\n")); err != nil {
+			return
 		}
 	}
 
@@ -125,18 +136,24 @@ func (h *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-doneChan:
 			return
 		case <-ticker.C:
-			if _, err := w.Write(ping); err != nil {
+			if err := write(ping); err != nil {
 				return
 			}
-			flusher.Flush()
 		case msg, ok := <-sendChan:
 			if !ok {
 				return
 			}
-			if _, err := w.Write(msg); err != nil {
+			// Events published while replay was fetched may exist in both paths.
+			if replayedThrough > 0 && strings.HasPrefix(string(msg), "id: ") {
+				line := strings.SplitN(string(msg), "\n", 2)[0]
+				id, _ := strconv.ParseInt(strings.TrimPrefix(line, "id: "), 10, 64)
+				if id > 0 && id <= replayedThrough {
+					continue
+				}
+			}
+			if err := write(msg); err != nil {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }

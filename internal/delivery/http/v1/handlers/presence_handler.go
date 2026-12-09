@@ -46,7 +46,7 @@ func (h *PresenceHandler) HandleLock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lock, acquired := h.useCase.AcquireTableLock(
+	lock, acquired, err := h.useCase.AcquireTableLock(
 		r.Context(),
 		req.BranchID,
 		req.TableID,
@@ -56,6 +56,10 @@ func (h *PresenceHandler) HandleLock(w http.ResponseWriter, r *http.Request) {
 		req.TTLSeconds,
 	)
 
+	if err != nil {
+		response.Error(w, 503, "table leases temporarily unavailable")
+		return
+	}
 	response.JSON(w, http.StatusOK, map[string]any{
 		"acquired": acquired,
 		"lock":     lock,
@@ -87,7 +91,11 @@ func (h *PresenceHandler) HandleUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	released := h.useCase.ReleaseTableLock(r.Context(), req.BranchID, req.TableID, req.UserID)
+	released, err := h.useCase.ReleaseTableLock(r.Context(), req.BranchID, req.TableID, req.UserID)
+	if err != nil {
+		response.Error(w, 503, "table leases temporarily unavailable")
+		return
+	}
 
 	response.JSON(w, http.StatusOK, map[string]any{
 		"released": released,
@@ -102,7 +110,11 @@ func (h *PresenceHandler) HandleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	locks := h.useCase.GetActiveBranchLocks(r.Context(), branchID)
+	locks, err := h.useCase.GetActiveBranchLocks(r.Context(), branchID)
+	if err != nil {
+		response.Error(w, 503, "table leases temporarily unavailable")
+		return
+	}
 	response.JSON(w, http.StatusOK, map[string]any{
 		"branch_id": branchID,
 		"locks":     locks,

@@ -25,6 +25,13 @@ type statusResponseWriter struct {
 	statusCode int
 }
 
+// Unwrap lets ResponseController reach the actual connection through middleware.
+func (w *statusResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *statusResponseWriter) FlushError() error {
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
 func (w *statusResponseWriter) WriteHeader(code int) {
 	w.statusCode = code
 	w.ResponseWriter.WriteHeader(code)

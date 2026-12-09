@@ -28,6 +28,9 @@ type WorkerPool struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	wg             sync.WaitGroup
+	mu             sync.RWMutex
+	closed         bool
+	closeOnce      sync.Once
 }
 
 var _ ports.PushDispatcher = (*WorkerPool)(nil)
@@ -116,6 +119,11 @@ func (p *WorkerPool) dispatchJob(job ports.PushJob) {
 }
 
 func (p *WorkerPool) Enqueue(job ports.PushJob) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.closed {
+		return false
+	}
 	select {
 	case <-p.ctx.Done():
 		return false
@@ -138,8 +146,16 @@ func (p *WorkerPool) Stats() ports.PushStats {
 }
 
 func (p *WorkerPool) Close() {
-	p.cancel()
-	close(p.queue)
-	p.wg.Wait()
-	log.Println("[push-pool] Push worker pool drained and halted cleanly.")
+	p.closeOnce.Do(func() {
+		p.mu.Lock()
+		p.closed = true
+		close(p.queue)
+		p.mu.Unlock()
+		deadline := time.AfterFunc(5*time.Second, p.cancel)
+		p.wg.Wait()
+		deadline.Stop()
+		p.cancel()
+		p.client.CloseIdleConnections()
+		log.Println("[push-pool] Push worker pool halted (drain deadline: 5s).")
+	})
 }

@@ -1,6 +1,16 @@
 package ports
 
-import "github.com/havren/serva-realtime/internal/domain"
+import (
+	"context"
+	"github.com/havren/serva-realtime/internal/domain"
+)
+
+// CheckedPresenceManager preserves per-operation errors for remote adapters.
+type CheckedPresenceManager interface {
+	AcquireLockChecked(context.Context, domain.TableLock, int) (*domain.TableLock, bool, error)
+	ReleaseLockChecked(context.Context, string, string, string) (bool, error)
+	GetActiveLocksChecked(context.Context, string) ([]domain.TableLock, error)
+}
 
 // PresenceManager defines the contract for real-time table concurrency locks and presence.
 type PresenceManager interface {

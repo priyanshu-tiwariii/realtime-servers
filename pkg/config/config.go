@@ -17,6 +17,10 @@ type Config struct {
 	SelfPingURL          string
 	SelfPingIntervalSecs int
 	Environment          string
+	RedisURL             string
+	RedisNamespace       string
+	EventRetention       int
+	ListenerLeaderKey    int64
 }
 
 // Load reads and parses configuration from environment variables with safe defaults.
@@ -55,6 +59,10 @@ func Load() (*Config, error) {
 		SelfPingURL:          selfPingURL,
 		SelfPingIntervalSecs: selfPingInterval,
 		Environment:          env,
+		RedisURL:             os.Getenv("REDIS_URL"),
+		RedisNamespace:       getEnv("REDIS_NAMESPACE", "serva"),
+		EventRetention:       getEnvInt("EVENT_RETENTION", 10000),
+		ListenerLeaderKey:    int64(getEnvInt("LISTENER_LEADER_KEY", 7365821)),
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -66,6 +74,9 @@ func Load() (*Config, error) {
 
 // Validate ensures core configuration parameters are satisfied.
 func (c *Config) Validate() error {
+	if c.RedisURL != "" && (c.EventRetention < 100 || c.EventRetention > 100000 || c.ListenerLeaderKey == 0) {
+		return fmt.Errorf("shared mode requires EVENT_RETENTION between 100 and 100000 and nonzero LISTENER_LEADER_KEY")
+	}
 	if c.Port == "" {
 		return fmt.Errorf("PORT environment variable must not be empty")
 	}

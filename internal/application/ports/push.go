@@ -2,13 +2,13 @@ package ports
 
 // PushJob represents an individual web push notification delivery task.
 type PushJob struct {
-	Endpoint       string `json:"endpoint"`
-	P256dh         string `json:"p256dh"`
-	Auth           string `json:"auth"`
-	Payload        string `json:"payload"`
-	VAPIDPublicKey string `json:"vapid_public_key,omitempty"`
+	Endpoint        string `json:"endpoint"`
+	P256dh          string `json:"p256dh"`
+	Auth            string `json:"auth"`
+	Payload         string `json:"payload"`
+	VAPIDPublicKey  string `json:"vapid_public_key,omitempty"`
 	VAPIDPrivateKey string `json:"vapid_private_key,omitempty"`
-	VAPIDSubject   string `json:"vapid_subject,omitempty"`
+	VAPIDSubject    string `json:"vapid_subject,omitempty"`
 }
 
 // PushStats encapsulates real-time worker pool metrics.

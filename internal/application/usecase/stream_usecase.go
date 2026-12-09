@@ -19,6 +19,17 @@ func NewStreamUseCase(broker ports.EventBroker, listener ports.DatabaseEventList
 	}
 }
 
+// IsReady reports whether the relay can receive committed database events.
+func (uc *StreamUseCase) IsReady() bool {
+	if !uc.listener.IsConnected() {
+		return false
+	}
+	if broker, ok := uc.broker.(interface{ IsHealthy() bool }); ok {
+		return broker.IsHealthy()
+	}
+	return true
+}
+
 // Subscribe registers a client with the broker and ensures the database is listening to the channel.
 func (uc *StreamUseCase) Subscribe(client domain.Client) {
 	// Ensure database LISTEN is active on the channel
@@ -41,6 +52,9 @@ func (uc *StreamUseCase) GetMissedEvents(topic string, sinceTimestamp int64) []*
 }
 
 func (uc *StreamUseCase) BranchPresence(branchID string) map[string]bool {
+	if broker, ok := uc.broker.(interface{ BranchPresence(string) map[string]bool }); ok {
+		return broker.BranchPresence(branchID)
+	}
 	counts := uc.broker.Stats().ChannelBreakdown
 	return map[string]bool{
 		"kitchenOnline": counts["branch:"+branchID+":kitchen"] > 0,

@@ -10,15 +10,19 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/havren/serva-realtime/internal/application/ports"
 	"github.com/havren/serva-realtime/internal/application/usecase"
 	delivery "github.com/havren/serva-realtime/internal/delivery/http"
+	"github.com/havren/serva-realtime/internal/delivery/http/v1/handlers"
 	"github.com/havren/serva-realtime/internal/infrastructure/broker"
 	"github.com/havren/serva-realtime/internal/infrastructure/buffer"
 	"github.com/havren/serva-realtime/internal/infrastructure/pinger"
 	"github.com/havren/serva-realtime/internal/infrastructure/postgres"
 	"github.com/havren/serva-realtime/internal/infrastructure/presence"
 	"github.com/havren/serva-realtime/internal/infrastructure/push"
+	"github.com/havren/serva-realtime/internal/infrastructure/shared"
 	"github.com/havren/serva-realtime/pkg/config"
+	"github.com/redis/go-redis/v9"
 )
 
 func main() {
@@ -38,10 +42,36 @@ func main() {
 
 	// 2. Initialize Infrastructure Layer (Adapters)
 	eventBuffer := buffer.NewRingBuffer(50) // 50 events per channel memory buffer
-	eventBroker := broker.NewMemoryBroker(eventBuffer)
+	localBroker := broker.NewMemoryBroker(eventBuffer)
+	var eventBroker ports.EventBroker = localBroker
+	var presenceMgr ports.PresenceManager = presence.NewMemoryPresenceManager()
+	var redisClient *redis.Client
+	if cfg.RedisURL != "" {
+		opts, err := redis.ParseURL(cfg.RedisURL)
+		if err != nil {
+			log.Fatal("[main] invalid REDIS_URL")
+		}
+		opts.DialTimeout = 3 * time.Second
+		opts.ReadTimeout = 3 * time.Second
+		opts.WriteTimeout = 3 * time.Second
+		opts.ContextTimeoutEnabled = true
+		// Retrying an ambiguous append can duplicate an event. Clients may retry explicitly.
+		opts.MaxRetries = -1
+		redisClient = redis.NewClient(opts)
+		localBroker.DisableLocalPresence()
+		sharedBroker, err := shared.NewBroker(redisClient, localBroker, cfg.RedisNamespace, int64(cfg.EventRetention))
+		if err != nil {
+			log.Fatalf("[main] shared broker startup failed: %v", err)
+		}
+		eventBroker = sharedBroker
+		presenceMgr.Close()
+		presenceMgr = shared.NewPresence(redisClient, cfg.RedisNamespace)
+	}
 	dbListener := postgres.NewPostgresListener(cfg.DatabaseURL, eventBroker)
+	if redisClient != nil {
+		dbListener.LeaderKey = cfg.ListenerLeaderKey
+	}
 	keepAlivePinger := pinger.NewHTTPPinger(cfg.SelfPingURL, cfg.SelfPingIntervalSecs)
-	presenceMgr := presence.NewMemoryPresenceManager()
 	pushDispatcher := push.NewWorkerPool(20)
 
 	// 3. Initialize Application Layer (Use Cases)
@@ -51,6 +81,21 @@ func main() {
 	presenceUseCase := usecase.NewPresenceUseCase(presenceMgr, eventBroker)
 	pushUseCase := usecase.NewPushUseCase(pushDispatcher)
 
+	pickupCtx, stopPickup := context.WithCancel(context.Background())
+	defer stopPickup()
+	var pickupStream *handlers.PickupStream
+	var pickupRelay *postgres.PickupRelay
+	if os.Getenv("PICKUP_EVENTS_ENABLED") == "true" {
+		var err error
+		pickupRelay, err = postgres.NewPickupRelay(pickupCtx, cfg.DatabaseURL, eventBroker, os.Getenv("PICKUP_PUSH_URL"), cfg.APISecret)
+		if err != nil {
+			log.Fatal("[main] invalid pickup relay configuration")
+		}
+		pickupStream = &handlers.PickupStream{Access: pickupRelay, Branch: streamUseCase, Broker: eventBroker, Secret: cfg.APISecret}
+		go pickupRelay.TrackRevocations(pickupCtx)
+		go pickupRelay.Dispatch(pickupCtx, cfg.DatabaseURL)
+	}
+
 	// 4. Initialize Delivery Layer (HTTP Router & Server)
 	router := delivery.NewRouter(&delivery.RouterDeps{
 		Config:           cfg,
@@ -59,6 +104,7 @@ func main() {
 		BroadcastUseCase: broadcastUseCase,
 		PresenceUseCase:  presenceUseCase,
 		PushUseCase:      pushUseCase,
+		PickupStream:     pickupStream,
 	})
 	srv := delivery.NewServer(cfg, router)
 
@@ -82,17 +128,28 @@ func main() {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	// Stop admitting requests before closing dependencies. Closing broker clients
+	// releases long-lived SSE handlers while Shutdown waits for active requests.
+	httpStopped := make(chan error, 1)
+	go func() { httpStopped <- srv.Shutdown(shutdownCtx) }()
 
 	keepAlivePinger.Stop()
+	stopPickup()
 	dbListener.Stop()
 	presenceMgr.Close()
 	pushDispatcher.Close()
 	eventBroker.Close()
+	if redisClient != nil {
+		_ = redisClient.Close()
+	}
 
-	if err := srv.Shutdown(shutdownCtx); err != nil {
+	if err := <-httpStopped; err != nil {
 		log.Printf("[main] Force shutdown due to timeout: %v", err)
 	} else {
 		log.Println("[main] Server shutdown cleanly.")
+	}
+	if pickupRelay != nil {
+		pickupRelay.Close()
 	}
 
 	log.Println("[main] Goodbye.")
