@@ -3,6 +3,8 @@ package sse
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/havren/serva-realtime/internal/domain"
 )
 
 var (
@@ -44,10 +46,11 @@ func EncodeMessage(id int64, event string, payload any) []byte {
 }
 
 // EncodeEventWithMeta serializes an event with priority, sound, and haptic metadata.
-func EncodeEventWithMeta(id int64, event, priority, sound string, vibrate []int, requireAck bool, payload any) []byte {
+// Only durable events (id > 0) carry an SSE id, because clients resume from it.
+func EncodeEventWithMeta(id, timestamp int64, event, priority, sound string, vibrate []int, requireAck bool, payload any) []byte {
 	envelope := map[string]any{
 		"event":     event,
-		"timestamp": id,
+		"timestamp": timestamp,
 	}
 
 	if priority != "" {
@@ -78,5 +81,13 @@ func EncodeEventWithMeta(id int64, event, priority, sound string, vibrate []int,
 		dataBytes = []byte("{}")
 	}
 
+	if id <= 0 {
+		return []byte(fmt.Sprintf("event: %s\ndata: %s\n\n", event, dataBytes))
+	}
 	return []byte(fmt.Sprintf("id: %d\nevent: %s\ndata: %s\n\n", id, event, dataBytes))
+}
+
+// Encode serializes a stream event for SSE delivery.
+func Encode(ev *domain.StreamEvent) []byte {
+	return EncodeEventWithMeta(ev.ID, ev.Timestamp, ev.Event, string(ev.Priority), ev.Sound, ev.VibratePattern, ev.RequireAck, ev.Payload)
 }

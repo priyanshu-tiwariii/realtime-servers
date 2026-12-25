@@ -5,7 +5,6 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/havren/serva-realtime/internal/domain"
 	"github.com/havren/serva-realtime/internal/infrastructure/broker"
-	"github.com/havren/serva-realtime/internal/infrastructure/buffer"
 	"github.com/redis/go-redis/v9"
 	"strings"
 	"testing"
@@ -14,7 +13,7 @@ import (
 
 func testBroker(t *testing.T, client *redis.Client) *Broker {
 	t.Helper()
-	local := broker.NewMemoryBroker(buffer.NewRingBuffer(50))
+	local := broker.NewMemoryBroker()
 	local.DisableLocalPresence()
 	b, err := NewBroker(client, local, "test", 100)
 	if err != nil {
@@ -29,7 +28,7 @@ func TestTrimmedReaderRequestsResync(t *testing.T) {
 	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
 	defer client.Close()
 	ctx, cancel := context.WithCancel(context.Background())
-	local := broker.NewMemoryBroker(buffer.NewRingBuffer(50))
+	local := broker.NewMemoryBroker()
 	local.DisableLocalPresence()
 	b := &Broker{local: local, client: client, key: "trim:events", ctx: ctx, cancel: cancel}
 	defer b.Close()
@@ -72,7 +71,7 @@ func TestSharedLeaseUnavailableReturnsOperationErrors(t *testing.T) {
 		t.Fatal("list did not report outage")
 	}
 }
-func TestReplicasReceiveSameCursorAndReplay(t *testing.T) {
+func TestReplicasReceiveSameDurableEvent(t *testing.T) {
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
 	defer client.Close()
@@ -83,19 +82,21 @@ func TestReplicasReceiveSameCursorAndReplay(t *testing.T) {
 	a.Register(ca)
 	b.Register(cb)
 	event := domain.NewStreamEvent("session:test", "order.updated", map[string]any{"id": "order"})
+	event.ID = 42
 	if _, err := a.PublishEvent(context.Background(), event); err != nil {
 		t.Fatal(err)
 	}
+	var frames []string
 	for _, c := range []*broker.SSEClient{ca, cb} {
 		select {
-		case <-c.SendChannel():
+		case frame := <-c.SendChannel():
+			frames = append(frames, string(frame))
 		case <-time.After(5 * time.Second):
 			t.Fatal("replica missed event")
 		}
 	}
-	history := b.GetHistory("session:test", 1)
-	if len(history) != 1 || history[0].Timestamp != event.Timestamp {
-		t.Fatalf("inconsistent history: %+v", history)
+	if frames[0] != frames[1] || !strings.Contains(frames[0], "id: 42\n") {
+		t.Fatalf("replicas disagree on the durable cursor: %q", frames)
 	}
 }
 func TestSharedLeasesConflictAndExpire(t *testing.T) {

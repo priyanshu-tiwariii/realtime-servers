@@ -30,8 +30,6 @@ type EventBroker interface {
 	Unregister(client domain.Client)
 	// Publish delivers a domain event to all subscribers of the topic. Returns delivered count.
 	Publish(event *domain.StreamEvent) int
-	// GetHistory retrieves missed events for delta synchronization during reconnection.
-	GetHistory(topic string, sinceTimestamp int64) []*domain.StreamEvent
 	// Stats snapshots active connectivity and memory metrics.
 	Stats() BrokerStats
 	// Close flushes and terminates all client connections.

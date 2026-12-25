@@ -19,7 +19,6 @@ type MemoryBroker struct {
 	mu               sync.RWMutex
 	channels         map[string]map[domain.Client]bool
 	clients          map[domain.Client]string
-	buffer           ports.EventBuffer
 	startTime        time.Time
 	shards           []*MemoryBroker
 	suppressPresence bool
@@ -30,20 +29,20 @@ type MemoryBroker struct {
 
 var _ ports.EventBroker = (*MemoryBroker)(nil)
 
-// NewMemoryBroker constructs an in-memory event broker with ring buffer history.
-func NewMemoryBroker(buffer ports.EventBuffer) *MemoryBroker {
-	b := &MemoryBroker{buffer: buffer, startTime: time.Now()}
+// NewMemoryBroker constructs a sharded in-memory fan-out broker. Replay
+// history lives in PostgreSQL, so the broker keeps no event buffer.
+func NewMemoryBroker() *MemoryBroker {
+	b := &MemoryBroker{startTime: time.Now()}
 	for i := 0; i < 64; i++ {
-		b.shards = append(b.shards, newShard(buffer))
+		b.shards = append(b.shards, newShard())
 	}
 	return b
 }
 
-func newShard(buffer ports.EventBuffer) *MemoryBroker {
+func newShard() *MemoryBroker {
 	return &MemoryBroker{
 		channels:         make(map[string]map[domain.Client]bool),
 		clients:          make(map[domain.Client]string),
-		buffer:           buffer,
 		startTime:        time.Now(),
 		suppressPresence: true,
 	}
@@ -147,6 +146,9 @@ func (b *MemoryBroker) publish(event *domain.StreamEvent, assigned bool) int {
 	if event == nil {
 		return 0
 	}
+	if event.Topic == domain.RevocationTopic {
+		return b.revoke(event)
+	}
 	if len(b.shards) > 0 {
 		return b.shard(event.Topic).publish(event, assigned)
 	}
@@ -160,24 +162,12 @@ func (b *MemoryBroker) publish(event *domain.StreamEvent, assigned bool) int {
 	if !assigned {
 		event.Timestamp = domain.NextEventID()
 	}
-	if b.buffer != nil && event.Event != "pickup.offer" && event.Event != "pickup.renew" && event.Event != "pickup.patch" {
-		b.buffer.Add(event)
-	}
-
 	clients, exists := b.channels[event.Topic]
 	if !exists || len(clients) == 0 {
 		return 0
 	}
 
-	rawBytes := sse.EncodeEventWithMeta(
-		event.Timestamp,
-		event.Event,
-		string(event.Priority),
-		event.Sound,
-		event.VibratePattern,
-		event.RequireAck,
-		event.Payload,
-	)
+	rawBytes := sse.Encode(event)
 	delivered := 0
 
 	for client := range clients {
@@ -191,11 +181,37 @@ func (b *MemoryBroker) publish(event *domain.StreamEvent, assigned bool) int {
 	return delivered
 }
 
-func (b *MemoryBroker) GetHistory(topic string, sinceTimestamp int64) []*domain.StreamEvent {
-	if b.buffer == nil {
-		return nil
+// revoke ends every local stream the access change applies to. Clients
+// reconnect and the ticket issuer re-checks their current access.
+func (b *MemoryBroker) revoke(event *domain.StreamEvent) int {
+	revocation, ok := domain.RevocationFromPayload(event.Payload)
+	if !ok {
+		return 0
 	}
-	return b.buffer.GetSince(topic, sinceTimestamp)
+	shards := b.shards
+	if len(shards) == 0 {
+		shards = []*MemoryBroker{b}
+	}
+	closed := 0
+	for _, shard := range shards {
+		shard.mu.RLock()
+		for client, channel := range shard.clients {
+			claimed, ok := client.(domain.ClaimedClient)
+			var claims domain.StreamClaims
+			if ok {
+				claims = claimed.Claims()
+			}
+			if revocation.Matches(channel, claims) {
+				client.Close()
+				closed++
+			}
+		}
+		shard.mu.RUnlock()
+	}
+	if closed > 0 {
+		log.Printf("[broker] access revoked (%s): closed %d streams", revocation.Scope, closed)
+	}
+	return closed
 }
 
 func (b *MemoryBroker) Stats() ports.BrokerStats {

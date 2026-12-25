@@ -18,7 +18,6 @@ type RouterDeps struct {
 	StreamUseCase    *usecase.StreamUseCase
 	BroadcastUseCase *usecase.BroadcastUseCase
 	PresenceUseCase  *usecase.PresenceUseCase
-	PushUseCase      *usecase.PushUseCase
 	PickupStream     *handlers.PickupStream
 }
 
@@ -49,11 +48,11 @@ func NewRouter(deps *RouterDeps) http.Handler {
 		response.Success(w, deps.StreamUseCase.BranchPresence(branch))
 	})))
 
-	// 2. Server-Sent Events (both /stream and /api/stream supported)
-	streamHandler := handlers.NewStreamHandler(deps.StreamUseCase, deps.Config.HeartbeatSecs)
-	mux.Handle("GET /stream", middleware.RequireStreamTicket(deps.Config.APISecret)(streamHandler))
-	mux.Handle("GET /api/stream", middleware.RequireStreamTicket(deps.Config.APISecret)(streamHandler))
-	mux.Handle("GET /staff/stream", middleware.RequireStaffStreamTicket(deps.Config.APISecret)(handlers.NewStaffStreamHandler(deps.StreamUseCase)))
+	// 2. Server-Sent Events. Guest and staff grants are signed for different
+	// scopes, so neither ticket opens the other's channels.
+	limiter := handlers.NewStreamLimiter(deps.Config.MaxStreams, deps.Config.MaxStreamsPerSubject)
+	mux.Handle("GET /stream", middleware.RequireStreamTicket(deps.Config.APISecret)(handlers.NewStreamHandler(deps.StreamUseCase, limiter)))
+	mux.Handle("GET /staff/stream", middleware.RequireStaffStreamTicket(deps.Config.APISecret)(handlers.NewStaffStreamHandler(deps.StreamUseCase, limiter)))
 	if deps.PickupStream != nil {
 		mux.Handle("GET /staff/pickup-stream", deps.PickupStream)
 		mux.HandleFunc("POST /staff/pickup-stream/renew", deps.PickupStream.Renew)
@@ -71,11 +70,10 @@ func NewRouter(deps *RouterDeps) http.Handler {
 		mux.Handle("GET /api/v1/presence", middleware.RequireAPIKey(deps.Config.APISecret)(http.HandlerFunc(presenceHandler.HandleList)))
 	}
 
-	// 5. Asynchronous Push Worker Pool (Zero-Wait Checkout)
-	if deps.PushUseCase != nil {
-		pushHandler := handlers.NewPushHandler(deps.PushUseCase)
-		mux.Handle("POST /api/v1/push/dispatch", middleware.RequireAPIKey(deps.Config.APISecret)(pushHandler))
-	}
+	// Older Serva clients fall back to their standards-compliant sender on this response.
+	mux.Handle("POST /api/v1/push/dispatch", middleware.RequireAPIKey(deps.Config.APISecret)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response.Error(w, http.StatusGone, "legacy push dispatch retired")
+	})))
 
 	// 4. Global Middleware Stack: Recovery -> Logging -> CORS -> Mux
 	return middleware.Recoverer(

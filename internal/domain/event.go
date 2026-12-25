@@ -31,6 +31,9 @@ const (
 
 // StreamEvent represents a real-time event entity flowing through the system.
 type StreamEvent struct {
+	// ID is the durable database event id and the client's resume cursor.
+	// Zero marks an ephemeral event (presence, locks, resync) with no SSE id.
+	ID             int64         `json:"id,omitempty"`
 	Topic          string        `json:"topic"`
 	Event          string        `json:"event"`
 	Payload        any           `json:"payload"`

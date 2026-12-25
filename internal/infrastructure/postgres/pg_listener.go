@@ -17,35 +17,52 @@ import (
 
 const (
 	maxBackoff = 30 * time.Second
+	// NotifyChannel is written by public.notify_channel in the same transaction
+	// as the durable public.realtime_events row.
+	NotifyChannel = "serva_rt"
+	// recentIDs bounds deduplication between reconnect catch-up and live delivery.
+	recentIDs = 8192
 )
 
-// PostgresListener implements ports.DatabaseEventListener via pgconn.
+// PostgresListener relays committed database events to the broker.
+//
+// LISTEN delivers notifications in commit order while the connection lives.
+// After a reconnect it replays the gap from public.realtime_events, so no
+// event is lost and no polling is needed.
 type PostgresListener struct {
 	dbURL      string
 	broker     ports.EventBroker
+	store      ports.EventStore
 	ctx        context.Context
 	cancel     context.CancelFunc
 	connected  bool
 	standingBy bool
 	connMu     sync.RWMutex
-	lastErr   error
-	lastErrMu sync.RWMutex
+	lastErr    error
+	lastErrMu  sync.RWMutex
 	// LeaderKey enables session-scoped advisory leader election for shared delivery.
 	LeaderKey int64
 	wg        sync.WaitGroup
 	startOnce sync.Once
+
+	// Owned by the run goroutine.
+	lastID int64
+	seen   *idSet
 }
 
 var _ ports.DatabaseEventListener = (*PostgresListener)(nil)
 
-// NewPostgresListener initializes the PostgreSQL LISTEN/NOTIFY adapter.
-func NewPostgresListener(dbURL string, broker ports.EventBroker) *PostgresListener {
+// NewPostgresListener initializes the LISTEN adapter. Without a store the
+// listener cannot catch up after a reconnect and asks clients to reconcile.
+func NewPostgresListener(dbURL string, broker ports.EventBroker, store ports.EventStore) *PostgresListener {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &PostgresListener{
 		dbURL:  dbURL,
 		broker: broker,
+		store:  store,
 		ctx:    ctx,
 		cancel: cancel,
+		seen:   newIDSet(recentIDs),
 	}
 }
 
@@ -57,10 +74,8 @@ func (l *PostgresListener) Start() {
 	l.startOnce.Do(func() { l.wg.Add(1); go func() { defer l.wg.Done(); l.run() }() })
 }
 
-func (l *PostgresListener) EnsureChannel(channel string) {
-	// All scoped envelopes arrive on one permanent subscription. No per-customer
-	// LISTEN statements, growing channel registry or attachment race is necessary.
-}
+// EnsureChannel is a no-op: every topic arrives on one permanent subscription.
+func (l *PostgresListener) EnsureChannel(string) {}
 
 func (l *PostgresListener) IsConnected() bool {
 	l.connMu.RLock()
@@ -84,10 +99,6 @@ func (l *PostgresListener) LastError() string {
 	return ""
 }
 
-func (l *PostgresListener) setConnected(c bool, err error) {
-	l.setState(c, false, err)
-}
-
 func (l *PostgresListener) setState(connected, standingBy bool, err error) {
 	l.connMu.Lock()
 	l.connected = connected
@@ -100,102 +111,106 @@ func (l *PostgresListener) setState(connected, standingBy bool, err error) {
 }
 
 func (l *PostgresListener) run() {
-	backoff := 1 * time.Second
-
-	for {
-		select {
-		case <-l.ctx.Done():
-			log.Println("[pg-listener] Terminating listener loop.")
-			return
-		default:
-		}
-
-		log.Println("[pg-listener] Connecting to PostgreSQL...")
-		connectCtx, connectCancel := context.WithTimeout(l.ctx, 5*time.Second)
-		conn, err := pgx.Connect(connectCtx, l.dbURL)
-		connectCancel()
+	backoff := time.Second
+	for l.ctx.Err() == nil {
+		conn, standby, err := l.connect()
 		if err != nil {
-			l.setConnected(false, err)
-			log.Printf("[pg-listener] Connection failed: %v. Retrying in %v...", err, backoff)
-			select {
-			case <-l.ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			backoff = minDuration(backoff*2, maxBackoff)
-			continue
-		}
-
-		if l.LeaderKey != 0 {
-			var leader bool
-			leaseCtx, leaseCancel := context.WithTimeout(l.ctx, 5*time.Second)
-			err = conn.QueryRow(leaseCtx, "SELECT pg_try_advisory_lock($1)", l.LeaderKey).Scan(&leader)
-			leaseCancel()
-			if err != nil || !leader {
-				_ = conn.Close(context.Background())
-				l.setState(false, err == nil, err)
-				select {
-				case <-l.ctx.Done():
+			l.setState(false, standby, err)
+			if standby {
+				// Compete for the lease again soon; the database is healthy.
+				if !l.sleep(time.Second) {
 					return
-				case <-time.After(time.Second):
 				}
 				continue
 			}
-		}
-		log.Println("[pg-listener] Connected to PostgreSQL. Registering LISTEN subscriptions...")
-		backoff = 1 * time.Second
-
-		if err := l.subscribeAll(conn); err != nil {
-			l.setConnected(false, err)
-			log.Printf("[pg-listener] Subscription error: %v", err)
-			_ = conn.Close(context.Background())
-			select {
-			case <-l.ctx.Done():
+			log.Printf("[pg-listener] Connection failed: %v. Retrying in %v...", err, backoff)
+			if !l.sleep(backoff) {
 				return
-			case <-time.After(backoff):
 			}
-			backoff = minDuration(backoff*2, maxBackoff)
+			backoff = min(backoff*2, maxBackoff)
 			continue
 		}
-		l.setConnected(true, nil)
-		if broker, ok := l.broker.(interface{ BroadcastResync() }); ok {
-			broker.BroadcastResync()
-		} else {
-			for channel := range l.broker.Stats().ChannelBreakdown {
-				l.broker.Publish(domain.NewStreamEvent(channel, "resync", map[string]any{}))
-			}
-		}
-
+		backoff = time.Second
+		l.setState(true, false, nil)
+		log.Println("[pg-listener] Listening for committed realtime events.")
+		l.catchUp()
 		l.listenLoop(conn)
 		_ = conn.Close(context.Background())
-		l.setConnected(false, fmt.Errorf("connection closed"))
+		l.setState(false, false, errors.New("connection closed"))
+	}
+	log.Println("[pg-listener] Terminating listener loop.")
+}
+
+func (l *PostgresListener) sleep(d time.Duration) bool {
+	select {
+	case <-l.ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
 	}
 }
 
-func (l *PostgresListener) subscribeAll(conn *pgx.Conn) error {
+// connect subscribes before catch-up so nothing committed in between is
+// missed. standby reports a healthy database whose lease another replica holds.
+func (l *PostgresListener) connect() (conn *pgx.Conn, standby bool, err error) {
 	ctx, cancel := context.WithTimeout(l.ctx, 5*time.Second)
 	defer cancel()
-
-	_, err := conn.Exec(ctx, "LISTEN serva_events;")
+	conn, err = pgx.Connect(ctx, l.dbURL)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
+	if l.LeaderKey != 0 {
+		var leader bool
+		if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", l.LeaderKey).Scan(&leader); err != nil || !leader {
+			_ = conn.Close(context.Background())
+			if err != nil {
+				return nil, false, err
+			}
+			return nil, true, errors.New("another replica holds the listener lease")
+		}
+	}
+	if _, err := conn.Exec(ctx, "listen "+NotifyChannel); err != nil {
+		_ = conn.Close(context.Background())
+		return nil, false, fmt.Errorf("subscribe to realtime events: %w", err)
+	}
+	return conn, false, nil
+}
 
-	return nil
+// catchUp replays events committed while the listener was disconnected.
+// Without a cursor (first start or a new leader) clients reconcile instead.
+func (l *PostgresListener) catchUp() {
+	if l.lastID == 0 || l.store == nil {
+		l.resyncAll()
+		return
+	}
+	events, complete, err := l.store.Since(l.ctx, l.lastID)
+	if err != nil || !complete {
+		if err != nil {
+			log.Printf("[pg-listener] Catch-up unavailable: %v", err)
+		}
+		l.resyncAll()
+		return
+	}
+	for _, event := range events {
+		l.publish(event)
+	}
+}
+
+func (l *PostgresListener) resyncAll() {
+	if broker, ok := l.broker.(interface{ BroadcastResync() }); ok {
+		broker.BroadcastResync()
+		return
+	}
+	for channel := range l.broker.Stats().ChannelBreakdown {
+		l.broker.Publish(domain.NewStreamEvent(channel, "resync", map[string]any{}))
+	}
 }
 
 func (l *PostgresListener) listenLoop(conn *pgx.Conn) {
-	for {
-		select {
-		case <-l.ctx.Done():
-			return
-		default:
-		}
-
+	for l.ctx.Err() == nil {
 		waitCtx, cancel := context.WithTimeout(l.ctx, 30*time.Second)
 		notification, err := conn.WaitForNotification(waitCtx)
 		cancel()
-
 		if err != nil {
 			if l.ctx.Err() != nil {
 				return
@@ -206,9 +221,6 @@ func (l *PostgresListener) listenLoop(conn *pgx.Conn) {
 				pingErr := conn.Ping(pingCtx)
 				pingCancel()
 				if pingErr != nil {
-					if l.ctx.Err() != nil {
-						return
-					}
 					log.Printf("[pg-listener] Keepalive ping failed: %v", pingErr)
 					return
 				}
@@ -217,41 +229,55 @@ func (l *PostgresListener) listenLoop(conn *pgx.Conn) {
 			log.Printf("[pg-listener] Connection error: %v", err)
 			return
 		}
-
-		if notification == nil {
-			continue
+		if notification != nil {
+			l.handleNotification(notification.Payload)
 		}
-
-		l.handleNotification(notification)
 	}
 }
 
-func (l *PostgresListener) handleNotification(n *pgconn.Notification) {
-	topic := n.Channel
-	raw := n.Payload
+type notificationMessage struct {
+	ID      int64          `json:"id"`
+	Topic   string         `json:"topic"`
+	Event   string         `json:"event"`
+	Payload map[string]any `json:"payload"`
+}
 
-	var payloadMap map[string]any
-	if err := json.Unmarshal([]byte(raw), &payloadMap); err != nil {
-		payloadMap = map[string]any{"raw": raw}
+func (l *PostgresListener) handleNotification(raw string) {
+	var message notificationMessage
+	if err := json.Unmarshal([]byte(raw), &message); err != nil || message.ID <= 0 {
+		log.Printf("[pg-listener] Ignoring malformed realtime notification")
+		return
 	}
-	if topic == "serva_events" {
-		scopedTopic, ok := payloadMap["_topic"].(string)
-		if !ok || scopedTopic == "" {
+	event := &domain.StreamEvent{ID: message.ID, Topic: message.Topic, Event: message.Event, Payload: message.Payload, Priority: domain.PriorityNormal}
+	if message.Topic == "" {
+		// Oversized events travel by id only.
+		if l.store == nil {
+			l.resyncAll()
 			return
 		}
-		topic = scopedTopic
-		delete(payloadMap, "_topic")
+		stored, err := l.store.Get(l.ctx, message.ID)
+		if err != nil {
+			log.Printf("[pg-listener] Could not read realtime event %d: %v", message.ID, err)
+			l.resyncAll()
+			return
+		}
+		event = stored
 	}
+	l.publish(event)
+}
 
-	eventName := "message"
-	if ev, ok := payloadMap["event"].(string); ok && ev != "" {
-		eventName = ev
+func (l *PostgresListener) publish(event *domain.StreamEvent) {
+	if event.ID > l.lastID {
+		l.lastID = event.ID
 	}
-
-	event := domain.NewStreamEvent(topic, eventName, payloadMap)
-	delivered := l.broker.Publish(event)
-
-	log.Printf("[pg-listener] NOTIFY received on %s (%s) -> delivered to %d subscribers", topic, eventName, delivered)
+	if !l.seen.add(event.ID) {
+		return
+	}
+	if event.Payload == nil {
+		event.Payload = map[string]any{}
+	}
+	event.Timestamp = domain.NextEventID()
+	l.broker.Publish(event)
 }
 
 func (l *PostgresListener) Stop() {
@@ -259,9 +285,29 @@ func (l *PostgresListener) Stop() {
 	l.wg.Wait()
 }
 
-func minDuration(a, b time.Duration) time.Duration {
-	if a < b {
-		return a
+// idSet remembers the most recent ids, evicting the oldest first.
+type idSet struct {
+	ids   map[int64]struct{}
+	order []int64
+	next  int
+}
+
+func newIDSet(capacity int) *idSet {
+	return &idSet{ids: make(map[int64]struct{}, capacity), order: make([]int64, 0, capacity)}
+}
+
+// add reports whether id was not already present.
+func (s *idSet) add(id int64) bool {
+	if _, ok := s.ids[id]; ok {
+		return false
 	}
-	return b
+	if len(s.order) < cap(s.order) {
+		s.order = append(s.order, id)
+	} else {
+		delete(s.ids, s.order[s.next])
+		s.order[s.next] = id
+		s.next = (s.next + 1) % len(s.order)
+	}
+	s.ids[id] = struct{}{}
+	return true
 }

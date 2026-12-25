@@ -187,7 +187,7 @@ func (b *Broker) Register(c domain.Client) {
 		return
 	}
 	b.local.Register(c)
-	if strings.HasPrefix(c.Channel(), "pickup-device:") {
+	if !strings.HasPrefix(c.Channel(), "branch:") {
 		return
 	}
 	b.connections.Lock()
@@ -200,7 +200,7 @@ func (b *Broker) Register(c domain.Client) {
 }
 func (b *Broker) Unregister(c domain.Client) {
 	b.local.Unregister(c)
-	if strings.HasPrefix(c.Channel(), "pickup-device:") {
+	if !strings.HasPrefix(c.Channel(), "branch:") {
 		return
 	}
 	b.connections.Lock()
@@ -210,25 +210,6 @@ func (b *Broker) Unregister(c domain.Client) {
 	case b.presenceChanges <- presenceChange{c, true}:
 	default:
 	}
-}
-func (b *Broker) GetHistory(topic string, since int64) []*domain.StreamEvent {
-	ctx, cancel := context.WithTimeout(b.ctx, 3*time.Second)
-	defer cancel()
-	// Bound reconnect work even when the retained stream is large. A resync
-	// follows replay, so clients recover authoritative state beyond this window.
-	messages, err := b.client.XRangeN(ctx, b.key, fmt.Sprintf("(%d-0", since), "+", 256).Result()
-	if err != nil {
-		b.healthy.Store(false)
-		return nil
-	}
-	events := make([]*domain.StreamEvent, 0)
-	for _, message := range messages {
-		event, err := decode(message)
-		if err == nil && event.Topic == topic {
-			events = append(events, event)
-		}
-	}
-	return events
 }
 func (b *Broker) Stats() ports.BrokerStats { return b.local.Stats() }
 func (b *Broker) IsHealthy() bool          { return b.healthy.Load() && b.ctx.Err() == nil }

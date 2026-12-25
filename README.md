@@ -10,9 +10,9 @@ Set `REDIS_URL` to enable Redis Streams distribution, shared table leases and ex
 
 ### Current application integration
 
-Deploy the ticket-issuing Next.js app before deploying this service version. `/stream` requires a channel-scoped HMAC ticket from the app's `/api/realtime/access` endpoint; app cookies cannot authorize a separate hosting domain. Set `API_SECRET` to the app's `REALTIME_SECRET` and configure a direct/session-pool `DATABASE_URL` on port 5432. The database migration `20261108075827_tenant_module_configuration.sql` publishes scoped notifications on the permanent `serva_events` channel. Apply it before using this listener version.
+Deploy the ticket-issuing Next.js app before deploying this service version. `/stream` requires a channel-scoped HMAC ticket from the app's `/api/realtime/access` endpoint; app cookies cannot authorize a separate hosting domain. Set `API_SECRET` to the app's `REALTIME_SECRET` and configure a session-pool `DATABASE_URL` on port 5432 (Render has no IPv6, so use the Supabase session pooler, never the transaction pooler on 6543). Apply the Serva migration `20261225090000_durable_realtime_events.sql` first: every realtime event is written to `public.realtime_events` in the business transaction and announced on the `serva_rt` channel.
 
-The public `/health` endpoint returns liveness only. `/api/v1/metrics` and branch presence require the API secret. Reconnects refresh authoritative state; the bounded in-memory event buffer is not a durable message queue. Active preparation continues after payment. Use an awake hosting instance for consistently low latency; a sleeping free instance cannot provide instant delivery.
+The public `/health` endpoint returns liveness only. `/api/v1/metrics` and branch presence require the API secret. Reconnects resume from the durable database event log (24 hours). A client only reloads state when replay reports a gap. Active preparation continues after payment. Use an awake hosting instance for consistently low latency; a sleeping free instance cannot provide instant delivery.
 
 Verify changes with `go test ./...` and `go vet ./...`. Race detection additionally needs CGO and a C compiler.
 
@@ -160,10 +160,12 @@ REALTIME_SECRET=serva-super-secret-key-2026
 }
 ```
 
-### 2. `GET /stream?channel=branch:<branchId>:kitchen&ticket=<scoped-ticket>` (SSE)
-High-throughput, persistent Server-Sent Events stream conforming to the W3C spec.
-- Sends heartbeat comments every 25 seconds for staff and 45 seconds for customer/session channels.
-- Reconnects after four minutes to refresh authorization. A reconnect sends `resync` after bounded replay; refresh authoritative state in response.
+### 2. `GET /staff/stream` and `GET /stream` (SSE)
+`/staff/stream?channel=branch:<id>:kitchen|waiter|cashier` or `restaurant:<id>:orders|configuration` needs a `staff-realtime:` ticket. `/stream?channel=session:<id>` or `menu:<restaurantId>` needs a `realtime:` ticket. Tickets are channel-bound HMAC grants valid for at most 5 minutes; a scope never opens the other route.
+- First frame: `event: connected` with `{generation, renewInMs, replay}`. `replay` is `none` (no cursor), `complete` (every missed event follows) or `gap` (reload state).
+- Durable events carry `id:` (the database event id). Send it back as `Last-Event-ID` or `last_event_id` to resume. Ephemeral frames (presence, `resync`) have no id.
+- `heartbeat` every 15 seconds. The stream ends at the ticket expiry, when the database listener is down, or immediately when access is revoked.
+- Limits: `MAX_STREAMS` (4000) per instance and `MAX_STREAMS_PER_SUBJECT` (16) per staff member or owner; excess gets HTTP 429.
 
 ### 3. `POST /api/v1/broadcast` (Fast-Path Dispatch)
 Called by Next.js Server Actions for event fan-out after the business transaction commits:

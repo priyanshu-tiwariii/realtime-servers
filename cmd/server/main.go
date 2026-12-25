@@ -15,11 +15,9 @@ import (
 	delivery "github.com/havren/serva-realtime/internal/delivery/http"
 	"github.com/havren/serva-realtime/internal/delivery/http/v1/handlers"
 	"github.com/havren/serva-realtime/internal/infrastructure/broker"
-	"github.com/havren/serva-realtime/internal/infrastructure/buffer"
 	"github.com/havren/serva-realtime/internal/infrastructure/pinger"
 	"github.com/havren/serva-realtime/internal/infrastructure/postgres"
 	"github.com/havren/serva-realtime/internal/infrastructure/presence"
-	"github.com/havren/serva-realtime/internal/infrastructure/push"
 	"github.com/havren/serva-realtime/internal/infrastructure/shared"
 	"github.com/havren/serva-realtime/pkg/config"
 	"github.com/redis/go-redis/v9"
@@ -41,8 +39,7 @@ func main() {
 	log.Printf("[main] Environment: %s | Port: %s", cfg.Environment, cfg.Port)
 
 	// 2. Initialize Infrastructure Layer (Adapters)
-	eventBuffer := buffer.NewRingBuffer(50) // 50 events per channel memory buffer
-	localBroker := broker.NewMemoryBroker(eventBuffer)
+	localBroker := broker.NewMemoryBroker()
 	var eventBroker ports.EventBroker = localBroker
 	var presenceMgr ports.PresenceManager = presence.NewMemoryPresenceManager()
 	var redisClient *redis.Client
@@ -67,19 +64,30 @@ func main() {
 		presenceMgr.Close()
 		presenceMgr = shared.NewPresence(redisClient, cfg.RedisNamespace)
 	}
-	dbListener := postgres.NewPostgresListener(cfg.DatabaseURL, eventBroker)
+	// The durable event log replays reconnect gaps for clients and the listener.
+	var eventStore *postgres.EventStore
+	if cfg.DatabaseURL != "" {
+		eventStore, err = postgres.NewEventStore(context.Background(), cfg.DatabaseURL)
+		if err != nil {
+			log.Fatalf("[main] invalid event store configuration: %v", err)
+		}
+		defer eventStore.Close()
+	}
+	var store ports.EventStore
+	if eventStore != nil {
+		store = eventStore
+	}
+	dbListener := postgres.NewPostgresListener(cfg.DatabaseURL, eventBroker, store)
 	if redisClient != nil {
 		dbListener.LeaderKey = cfg.ListenerLeaderKey
 	}
 	keepAlivePinger := pinger.NewHTTPPinger(cfg.SelfPingURL, cfg.SelfPingIntervalSecs)
-	pushDispatcher := push.NewWorkerPool(20)
 
 	// 3. Initialize Application Layer (Use Cases)
 	healthUseCase := usecase.NewHealthUseCase(eventBroker, dbListener)
-	streamUseCase := usecase.NewStreamUseCase(eventBroker, dbListener)
+	streamUseCase := usecase.NewStreamUseCase(eventBroker, dbListener).WithEventStore(store)
 	broadcastUseCase := usecase.NewBroadcastUseCase(eventBroker)
 	presenceUseCase := usecase.NewPresenceUseCase(presenceMgr, eventBroker)
-	pushUseCase := usecase.NewPushUseCase(pushDispatcher)
 
 	pickupCtx, stopPickup := context.WithCancel(context.Background())
 	defer stopPickup()
@@ -95,6 +103,15 @@ func main() {
 		pickupRelay.Start(pickupCtx, cfg.DatabaseURL)
 	}
 
+	var orderPushRelay *postgres.OrderPushRelay
+	if cfg.OrderCreatedPushURL != "" {
+		orderPushRelay, err = postgres.NewOrderPushRelay(pickupCtx, cfg.DatabaseURL, cfg.OrderCreatedPushURL, cfg.APISecret)
+		if err != nil {
+			log.Fatal("[main] invalid new-order push relay configuration")
+		}
+		orderPushRelay.Start(pickupCtx)
+	}
+
 	// 4. Initialize Delivery Layer (HTTP Router & Server)
 	router := delivery.NewRouter(&delivery.RouterDeps{
 		Config:           cfg,
@@ -102,7 +119,6 @@ func main() {
 		StreamUseCase:    streamUseCase,
 		BroadcastUseCase: broadcastUseCase,
 		PresenceUseCase:  presenceUseCase,
-		PushUseCase:      pushUseCase,
 		PickupStream:     pickupStream,
 	})
 	srv := delivery.NewServer(cfg, router)
@@ -136,7 +152,6 @@ func main() {
 	stopPickup()
 	dbListener.Stop()
 	presenceMgr.Close()
-	pushDispatcher.Close()
 	eventBroker.Close()
 	if redisClient != nil {
 		_ = redisClient.Close()
@@ -146,6 +161,9 @@ func main() {
 		log.Printf("[main] Force shutdown due to timeout: %v", err)
 	} else {
 		log.Println("[main] Server shutdown cleanly.")
+	}
+	if orderPushRelay != nil {
+		orderPushRelay.Close()
 	}
 	if pickupRelay != nil {
 		pickupRelay.Close()

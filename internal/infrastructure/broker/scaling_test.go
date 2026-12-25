@@ -2,7 +2,6 @@ package broker
 
 import (
 	"github.com/havren/serva-realtime/internal/domain"
-	"github.com/havren/serva-realtime/internal/infrastructure/buffer"
 	"testing"
 	"time"
 )
@@ -21,7 +20,7 @@ func (c *blockingClient) Enqueue([]byte) bool { close(c.entered); <-c.release; r
 func (c *blockingClient) Close()              {}
 
 func TestUnrelatedChannelDoesNotWaitForFanout(t *testing.T) {
-	b := NewMemoryBroker(buffer.NewRingBuffer(50))
+	b := NewMemoryBroker()
 	c := &blockingClient{make(chan struct{}), make(chan struct{})}
 	b.Register(c)
 	defer b.Close()
@@ -38,7 +37,7 @@ func TestUnrelatedChannelDoesNotWaitForFanout(t *testing.T) {
 }
 
 func BenchmarkPublish(b *testing.B) {
-	broker := NewMemoryBroker(buffer.NewRingBuffer(50))
+	broker := NewMemoryBroker()
 	defer broker.Close()
 	b.ReportAllocs()
 	b.RunParallel(func(pb *testing.PB) {

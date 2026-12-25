@@ -4,7 +4,7 @@ services:
     runtime: docker
     dockerfilePath: Dockerfile
     dockerContext: .
-    plan: 0.5c-512mb
+    plan: free
     numInstances: 1
     region: singapore
     autoDeploy: true
@@ -18,7 +18,11 @@ services:
         sync: false
       - key: API_SECRET
         generateValue: true
+      # Your app origins, comma separated, e.g. https://serva.example.com. Never "*".
       - key: ALLOWED_ORIGINS
-        value: "*"
-      - key: SELF_PING_URL
-        value: ""
+        sync: false
+      # SELF_PING_URL defaults to RENDER_EXTERNAL_URL so the free instance stays awake.
+      - key: MAX_STREAMS
+        value: "4000"
+      - key: MAX_STREAMS_PER_SUBJECT
+        value: "16"

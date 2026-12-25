@@ -1,6 +1,9 @@
 package usecase
 
 import (
+	"context"
+	"log"
+
 	"github.com/havren/serva-realtime/internal/application/ports"
 	"github.com/havren/serva-realtime/internal/domain"
 )
@@ -9,6 +12,7 @@ import (
 type StreamUseCase struct {
 	broker   ports.EventBroker
 	listener ports.DatabaseEventListener
+	store    ports.EventStore
 }
 
 // NewStreamUseCase constructs a StreamUseCase with broker and listener dependencies.
@@ -49,12 +53,30 @@ func (uc *StreamUseCase) Unsubscribe(client domain.Client) {
 	uc.broker.Unregister(client)
 }
 
-// GetMissedEvents retrieves buffered events that occurred after sinceTimestamp.
-func (uc *StreamUseCase) GetMissedEvents(topic string, sinceTimestamp int64) []*domain.StreamEvent {
-	if sinceTimestamp <= 0 {
-		return nil
+// WithEventStore enables reconnect replay from the durable event log.
+func (uc *StreamUseCase) WithEventStore(store ports.EventStore) *StreamUseCase {
+	uc.store = store
+	return uc
+}
+
+// Replay returns the events a reconnecting client missed after cursor.
+// Anything but ReplayComplete means the client must load a fresh snapshot.
+func (uc *StreamUseCase) Replay(ctx context.Context, topic string, cursor int64) ([]*domain.StreamEvent, ports.ReplayStatus) {
+	if cursor <= 0 {
+		return nil, ports.ReplayNone
 	}
-	return uc.broker.GetHistory(topic, sinceTimestamp)
+	if uc.store == nil {
+		return nil, ports.ReplayGap
+	}
+	events, complete, err := uc.store.Replay(ctx, topic, cursor)
+	if err != nil {
+		log.Printf("[stream] replay unavailable for reconnect: %v", err)
+		return nil, ports.ReplayGap
+	}
+	if !complete {
+		return nil, ports.ReplayGap
+	}
+	return events, ports.ReplayComplete
 }
 
 func (uc *StreamUseCase) BranchPresence(branchID string) map[string]bool {

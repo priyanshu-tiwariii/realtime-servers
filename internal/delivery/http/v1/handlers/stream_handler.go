@@ -1,159 +1,174 @@
 package handlers
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/havren/serva-realtime/internal/application/ports"
 	"github.com/havren/serva-realtime/internal/application/usecase"
+	"github.com/havren/serva-realtime/internal/domain"
 	"github.com/havren/serva-realtime/internal/infrastructure/broker"
 	"github.com/havren/serva-realtime/pkg/response"
 	"github.com/havren/serva-realtime/pkg/sse"
 	"github.com/havren/serva-realtime/pkg/validator"
 )
 
-// StreamHandler manages Server-Sent Events (SSE) connections.
-type StreamHandler struct {
-	useCase       *usecase.StreamUseCase
-	heartbeatSecs int
-}
+const (
+	// Heartbeats stay well inside the client's 26-second liveness deadline and
+	// keep mobile NATs and proxies from silently dropping idle streams.
+	streamHeartbeatInterval = 15 * time.Second
+	// Clients open the next ticket's stream this long before expiry, so renewal
+	// overlaps instead of leaving a gap.
+	streamRenewalLeadTime = 30 * time.Second
+)
 
-// NewStreamHandler constructs a StreamHandler.
-func NewStreamHandler(uc *usecase.StreamUseCase, heartbeatSecs int) *StreamHandler {
-	return &StreamHandler{
-		useCase:       uc,
-		heartbeatSecs: heartbeatSecs,
+// streamGeneration identifies this process. A client renewing onto the same
+// generation with a complete replay needs no snapshot reload.
+var streamGeneration = func() string {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		panic(fmt.Errorf("initialize stream generation: %w", err))
 	}
+	return hex.EncodeToString(id[:])
+}()
+
+// StreamHandler delivers committed database events over SSE until the signed
+// ticket expires. A reconnecting client sends its last event id and receives
+// exactly what it missed from the durable log.
+type StreamHandler struct {
+	useCase           *usecase.StreamUseCase
+	allowChannel      func(string) bool
+	limiter           *StreamLimiter
+	heartbeatInterval time.Duration
 }
 
-// ServeHTTP establishes and maintains persistent SSE stream connections.
+// NewStreamHandler serves guest channels: order tracking and public menus.
+func NewStreamHandler(uc *usecase.StreamUseCase, limiter *StreamLimiter) *StreamHandler {
+	return &StreamHandler{useCase: uc, allowChannel: validator.IsGuestChannel, limiter: limiter, heartbeatInterval: streamHeartbeatInterval}
+}
+
+type handshake struct {
+	Generation string             `json:"generation"`
+	RenewInMs  int64              `json:"renewInMs"`
+	Replay     ports.ReplayStatus `json:"replay"`
+}
+
 func (h *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	channel := r.URL.Query().Get("channel")
-	if err := validator.ValidateChannel(channel); err != nil {
-		response.Error(w, http.StatusBadRequest, err.Error())
+	if !h.allowChannel(channel) {
+		response.Error(w, http.StatusBadRequest, "invalid stream channel")
 		return
 	}
+	ctx := r.Context()
+	deadline, ok := ctx.Deadline()
+	if !ok || ctx.Err() != nil {
+		response.Error(w, http.StatusUnauthorized, "active stream ticket required")
+		return
+	}
+	if !h.useCase.IsReady() {
+		response.Error(w, http.StatusServiceUnavailable, "stream not ready")
+		return
+	}
+	claims := domain.ClaimsFromContext(ctx)
+	release, admitted := h.limiter.Acquire(claims.Subject)
+	if !admitted {
+		response.Error(w, http.StatusTooManyRequests, "too many open streams")
+		return
+	}
+	defer release()
 
-	_, ok := w.(http.Flusher)
-	if !ok {
+	controller := http.NewResponseController(w)
+	if err := controller.SetWriteDeadline(deadline); err != nil {
 		response.Error(w, http.StatusInternalServerError, "streaming unsupported by runtime")
 		return
 	}
-	controller := http.NewResponseController(w)
-	write := func(data []byte) error {
-		_ = controller.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		defer controller.SetWriteDeadline(time.Time{})
-		if _, err := w.Write(data); err != nil {
-			return err
+	defer controller.SetWriteDeadline(time.Time{})
+	write := func(frame []byte) bool {
+		if ctx.Err() != nil {
+			return false
 		}
-		return controller.Flush()
+		if _, err := w.Write(frame); err != nil {
+			return false
+		}
+		return controller.Flush() == nil
 	}
 
-	// 1. Extract Last-Event-ID for delta sync (Uber Resume Protocol)
-	lastEventIDStr := r.Header.Get("Last-Event-ID")
-	if lastEventIDStr == "" {
-		lastEventIDStr = r.URL.Query().Get("last_event_id")
-	}
-	var lastEventID int64
-	if lastEventIDStr != "" {
-		lastEventID, _ = strconv.ParseInt(lastEventIDStr, 10, 64)
-	}
-
-	// 2. Set W3C compliant SSE headers
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache, no-transform, no-store")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-
-	// 3. Create and register domain client
-	client := broker.NewSSEClient(channel, r.RemoteAddr)
+	// Subscribe before reading history so events committed meanwhile queue up.
+	client := broker.NewClaimedSSEClient(channel, r.RemoteAddr, claims)
 	h.useCase.Subscribe(client)
 	defer h.useCase.Unsubscribe(client)
+	missed, status := h.useCase.Replay(ctx, channel, resumeCursor(r))
 
-	// 4. Send initial handshake
-	handshake := sse.FormatHandshake(channel, time.Now().UnixMilli())
-	if err := write(handshake); err != nil {
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-transform, no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	hello, _ := json.Marshal(handshake{
+		Generation: streamGeneration,
+		RenewInMs:  max(0, (time.Until(deadline) - streamRenewalLeadTime).Milliseconds()),
+		Replay:     status,
+	})
+	if !write([]byte("event: connected\ndata: " + string(hello) + "\n\n")) {
 		return
 	}
-
-	// 5. Uber Resume Protocol: Replay missed events during temporary Wi-Fi/cellular drops
-	replayedThrough := int64(0)
-	if lastEventID > 0 {
-		missedEvents := h.useCase.GetMissedEvents(channel, lastEventID)
-		for _, ev := range missedEvents {
-			raw := sse.EncodeEventWithMeta(
-				ev.Timestamp,
-				ev.Event,
-				string(ev.Priority),
-				ev.Sound,
-				ev.VibratePattern,
-				ev.RequireAck,
-				ev.Payload,
-			)
-			if err := write(raw); err != nil {
-				return
-			}
-			replayedThrough = ev.Timestamp
-		}
-		// Retention is bounded; a reconnect must refresh authoritative state.
-		if err := write([]byte("event: resync\ndata: {}\n\n")); err != nil {
+	replayed := make(map[int64]struct{}, len(missed))
+	for _, event := range missed {
+		if !write(sse.Encode(event)) {
 			return
 		}
+		replayed[event.ID] = struct{}{}
 	}
 
-	// 6. Adaptive Heartbeat & Keep-Alive Tuning
-	// Staff KDS / Waiter screens: 25-second keepalive (always-on displays)
-	// Customer phones: 45-second keepalive (Render's timeout is ~100s, saves 65% of write flushes)
-	clientType := r.URL.Query().Get("client_type")
-	heartbeatDuration := 25 * time.Second
-	if clientType == "customer" || strings.HasPrefix(channel, "session:") {
-		heartbeatDuration = 45 * time.Second
-	} else if clientType == "staff" || strings.HasPrefix(channel, "branch:") {
-		heartbeatDuration = 25 * time.Second
-	} else if h.heartbeatSecs > 0 {
-		heartbeatDuration = time.Duration(h.heartbeatSecs) * time.Second
-	}
-
-	ticker := time.NewTicker(heartbeatDuration)
+	ticker := time.NewTicker(h.heartbeatInterval)
 	defer ticker.Stop()
-	// Periodic reconnect obtains a fresh grant and authoritative snapshot after missed history.
-	lifetime := time.NewTimer(4 * time.Minute)
-	defer lifetime.Stop()
-
-	ping := sse.PingBytes()
-	ctx := r.Context()
-	sendChan := client.SendChannel()
-	doneChan := client.DoneChannel()
-
+	heartbeat := []byte("event: heartbeat\ndata: {}\n\n")
 	for {
 		select {
 		case <-ctx.Done():
-			// Client disconnected, closed browser tab, or network severed
 			return
-		case <-lifetime.C:
-			return
-		case <-doneChan:
+		case <-client.DoneChannel():
 			return
 		case <-ticker.C:
-			if err := write(ping); err != nil {
+			// Without a database listener this stream would silently go stale;
+			// ending it makes the client show the outage and reconnect.
+			if !h.useCase.IsReady() || !write(heartbeat) {
 				return
 			}
-		case msg, ok := <-sendChan:
-			if !ok {
-				return
+		case message := <-client.SendChannel():
+			if _, duplicate := replayed[frameID(message)]; duplicate {
+				continue
 			}
-			// Events published while replay was fetched may exist in both paths.
-			if replayedThrough > 0 && strings.HasPrefix(string(msg), "id: ") {
-				line := strings.SplitN(string(msg), "\n", 2)[0]
-				id, _ := strconv.ParseInt(strings.TrimPrefix(line, "id: "), 10, 64)
-				if id > 0 && id <= replayedThrough {
-					continue
-				}
-			}
-			if err := write(msg); err != nil {
+			if !write(message) {
 				return
 			}
 		}
 	}
+}
+
+func resumeCursor(r *http.Request) int64 {
+	raw := r.Header.Get("Last-Event-ID")
+	if raw == "" {
+		raw = r.URL.Query().Get("last_event_id")
+	}
+	cursor, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || cursor < 0 {
+		return 0
+	}
+	return cursor
+}
+
+// frameID extracts the durable id from an encoded SSE frame, or 0.
+func frameID(frame []byte) int64 {
+	line, _, _ := strings.Cut(string(frame), "\n")
+	raw, ok := strings.CutPrefix(line, "id: ")
+	if !ok {
+		return 0
+	}
+	id, _ := strconv.ParseInt(raw, 10, 64)
+	return id
 }

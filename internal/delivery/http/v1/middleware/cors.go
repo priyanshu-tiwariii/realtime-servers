@@ -32,8 +32,9 @@ func CORS(allowedOrigins []string) func(http.Handler) http.Handler {
 			}
 
 			if allowOrigin != "" {
+				// Streams authenticate with signed tickets and server calls with a bearer
+				// secret, never cookies, so cross-origin credentials are never allowed.
 				w.Header().Set("Access-Control-Allow-Origin", allowOrigin)
-				w.Header().Set("Access-Control-Allow-Credentials", "true")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, X-Requested-With, Cache-Control, Last-Event-ID")
 				w.Header().Set("Access-Control-Expose-Headers", "Last-Event-ID")

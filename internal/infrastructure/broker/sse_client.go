@@ -18,15 +18,23 @@ type SSEClient struct {
 	send      chan []byte
 	done      chan struct{}
 	ip        string
+	claims    domain.StreamClaims
 	createdAt time.Time
 	closeOnce sync.Once
 }
 
 var _ domain.Client = (*SSEClient)(nil)
+var _ domain.ClaimedClient = (*SSEClient)(nil)
 
 // NewSSEClient initializes a thread-safe client connection.
 func NewSSEClient(channel, ip string) *SSEClient {
+	return NewClaimedSSEClient(channel, ip, domain.StreamClaims{})
+}
+
+// NewClaimedSSEClient initializes a connection owned by verified ticket claims.
+func NewClaimedSSEClient(channel, ip string, claims domain.StreamClaims) *SSEClient {
 	return &SSEClient{
+		claims:    claims,
 		id:        generateClientID(),
 		channel:   channel,
 		send:      make(chan []byte, defaultClientBufferSize),
@@ -42,6 +50,11 @@ func (c *SSEClient) ID() string {
 
 func (c *SSEClient) Channel() string {
 	return c.channel
+}
+
+// Claims returns the verified identity that opened the stream.
+func (c *SSEClient) Claims() domain.StreamClaims {
+	return c.claims
 }
 
 func (c *SSEClient) Enqueue(msg []byte) bool {

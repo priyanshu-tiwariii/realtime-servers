@@ -6,12 +6,16 @@ import (
 	"strings"
 )
 
+const uuidPattern = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
+
 var (
-	staffChannelRegex    = regexp.MustCompile(`^branch:([0-9a-fA-F-]{36}):(kitchen|waiter|cashier)$`)
-	customerChannelRegex = regexp.MustCompile(`^session:([a-zA-Z0-9_-]{10,64})$`)
+	staffChannelRegex      = regexp.MustCompile(`^branch:` + uuidPattern + `:(kitchen|waiter|cashier)$`)
+	restaurantChannelRegex = regexp.MustCompile(`^restaurant:` + uuidPattern + `:(orders|configuration)$`)
+	customerChannelRegex   = regexp.MustCompile(`^session:` + uuidPattern + `$`)
+	menuChannelRegex       = regexp.MustCompile(`^menu:` + uuidPattern + `$`)
 
 	// ErrInvalidChannelFormat is returned when a channel name fails validation rules.
-	ErrInvalidChannelFormat = errors.New("invalid channel format: must match branch or session pattern")
+	ErrInvalidChannelFormat = errors.New("invalid channel format: must match branch, restaurant, session or menu pattern")
 	// ErrEmptyChannel is returned when no channel query parameter is supplied.
 	ErrEmptyChannel = errors.New("channel parameter is required")
 )
@@ -22,10 +26,18 @@ func ValidateChannel(channel string) error {
 	if trimmed == "" {
 		return ErrEmptyChannel
 	}
-
-	if staffChannelRegex.MatchString(trimmed) || customerChannelRegex.MatchString(trimmed) {
+	if IsStaffChannel(trimmed) || IsGuestChannel(trimmed) {
 		return nil
 	}
-
 	return ErrInvalidChannelFormat
+}
+
+// IsStaffChannel reports whether a channel requires a staff or owner grant.
+func IsStaffChannel(channel string) bool {
+	return staffChannelRegex.MatchString(channel) || restaurantChannelRegex.MatchString(channel)
+}
+
+// IsGuestChannel reports whether a channel serves guests: order tracking or a public menu.
+func IsGuestChannel(channel string) bool {
+	return customerChannelRegex.MatchString(channel) || menuChannelRegex.MatchString(channel)
 }

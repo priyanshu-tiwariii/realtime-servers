@@ -1,0 +1,22 @@
+{
+  "0": "main.go",
+  "1": "PostgresListener",
+  "2": "config.go",
+  "3": "TableLock",
+  "4": "main",
+  "5": "SSEClient",
+  "6": "context.Context",
+  "7": "testing.T",
+  "8": ".read",
+  "9": "services",
+  "10": "MemoryBroker",
+  "11": "Broker",
+  "12": "Client",
+  "13": "BrokerStats",
+  "14": "github.com/havren/serva-realtime",
+  "15": ".ServeHTTP",
+  "16": "pg_listener_test.go",
+  "17": ".Close",
+  "18": "github.com/jackc/pgx/v5/pgconn.Notification",
+  "19": "redis.Client"
+}
