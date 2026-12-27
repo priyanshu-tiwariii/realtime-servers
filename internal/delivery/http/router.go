@@ -51,7 +51,10 @@ func NewRouter(deps *RouterDeps) http.Handler {
 	// 2. Server-Sent Events. Guest and staff grants are signed for different
 	// scopes, so neither ticket opens the other's channels.
 	limiter := handlers.NewStreamLimiter(deps.Config.MaxStreams, deps.Config.MaxStreamsPerSubject)
-	mux.Handle("GET /stream", middleware.RequireStreamTicket(deps.Config.APISecret)(handlers.NewStreamHandler(deps.StreamUseCase, limiter)))
+	// Guests also connect from restaurants' own domains, which cannot be listed
+	// in ALLOWED_ORIGINS. The signed ticket authorizes them; no cookies are read.
+	guestStream := middleware.RequireStreamTicket(deps.Config.APISecret)(handlers.NewStreamHandler(deps.StreamUseCase, limiter))
+	mux.Handle("GET /stream", middleware.CORS(nil)(guestStream))
 	mux.Handle("GET /staff/stream", middleware.RequireStaffStreamTicket(deps.Config.APISecret)(handlers.NewStaffStreamHandler(deps.StreamUseCase, limiter)))
 	if deps.PickupStream != nil {
 		mux.Handle("GET /staff/pickup-stream", deps.PickupStream)

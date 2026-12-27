@@ -107,6 +107,35 @@ func TestGrantScopesDoNotCrossRoutes(t *testing.T) {
 	}
 }
 
+// Guests connect from restaurants' own domains; staff only from listed origins.
+func TestOnlyGuestStreamAcceptsUnlistedOrigins(t *testing.T) {
+	server, _ := flowServer(t)
+	const guestChannel = "menu:11111111-1111-4111-8111-111111111111"
+	for _, tc := range []struct {
+		path, scope, channel, want string
+		status                     int
+	}{
+		{"/stream", "realtime:", guestChannel, "https://menu.spice.com", 200},
+		{"/staff/stream", "staff-realtime:", flowChannel, "", 200},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		request, _ := http.NewRequestWithContext(ctx, "GET", server.URL+tc.path+"?channel="+tc.channel+"&ticket="+flowTicket(tc.scope, tc.channel), nil)
+		request.Header.Set("Origin", "https://menu.spice.com")
+		response, err := server.Client().Do(request)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		got := response.Header.Get("Access-Control-Allow-Origin")
+		credentials := response.Header.Get("Access-Control-Allow-Credentials")
+		cancel()
+		response.Body.Close()
+		if response.StatusCode != tc.status || got != tc.want || credentials != "" {
+			t.Fatalf("%s: status %d, allowed origin %q, credentials %q", tc.path, response.StatusCode, got, credentials)
+		}
+	}
+}
+
 func TestBroadcastCannotForgeRevocations(t *testing.T) {
 	server, _ := flowServer(t)
 	request, _ := http.NewRequest("POST", server.URL+"/api/v1/broadcast", strings.NewReader(fmt.Sprintf(`{"topic":%q,"event":"access.revoked","payload":{"scope":"staff","id":%q}}`, domain.RevocationTopic, flowStaffID)))
