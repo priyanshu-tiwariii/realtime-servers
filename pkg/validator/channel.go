@@ -9,8 +9,8 @@ import (
 const uuidPattern = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
 
 var (
-	staffChannelRegex      = regexp.MustCompile(`^branch:` + uuidPattern + `:(kitchen|waiter|cashier)$`)
-	restaurantChannelRegex = regexp.MustCompile(`^restaurant:` + uuidPattern + `:(orders|configuration)$`)
+	staffChannelRegex      = regexp.MustCompile(`^branch:` + uuidPattern + `:(kitchen|waiter|cashier|bookings)$`)
+	restaurantChannelRegex = regexp.MustCompile(`^restaurant:` + uuidPattern + `:(orders|configuration|bookings)$`)
 	customerChannelRegex   = regexp.MustCompile(`^session:` + uuidPattern + `$`)
 	menuChannelRegex       = regexp.MustCompile(`^menu:` + uuidPattern + `$`)
 
