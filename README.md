@@ -1,6 +1,6 @@
 # Serva Realtime Engine (Go Microservice)
 
-Enterprise-grade, high-concurrency real-time event bus built in Go (Golang) designed to deploy seamlessly on **Render (Free Tier)**.
+Enterprise-grade, high-concurrency real-time event bus built in Go (Golang)
 
 Provides SSE event fan-out for kitchen screens, waiter tablets, cashier boards, and customer order tracking screens. Delivery latency and capacity depend on the deployment and must be measured under representative load.
 
