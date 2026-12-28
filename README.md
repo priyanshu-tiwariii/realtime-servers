@@ -161,7 +161,7 @@ REALTIME_SECRET=serva-super-secret-key-2026
 ```
 
 ### 2. `GET /staff/stream` and `GET /stream` (SSE)
-`/staff/stream?channel=branch:<id>:kitchen|waiter|cashier` or `restaurant:<id>:orders|configuration` needs a `staff-realtime:` ticket. `/stream?channel=session:<id>` or `menu:<restaurantId>` needs a `realtime:` ticket. Tickets are channel-bound HMAC grants valid for at most 5 minutes; a scope never opens the other route.
+`/staff/stream?channel=branch:<id>:kitchen|waiter|cashier|bookings` or `restaurant:<id>:orders|configuration|bookings` needs a `staff-realtime:` ticket. `/stream?channel=session:<id>` or `menu:<restaurantId>` needs a `realtime:` ticket. Tickets are channel-bound HMAC grants valid for at most 5 minutes; a scope never opens the other route.
 - First frame: `event: connected` with `{generation, renewInMs, replay}`. `replay` is `none` (no cursor), `complete` (every missed event follows) or `gap` (reload state).
 - Durable events carry `id:` (the database event id). Send it back as `Last-Event-ID` or `last_event_id` to resume. Ephemeral frames (presence, `resync`) have no id.
 - `heartbeat` every 15 seconds. The stream ends at the ticket expiry, when the database listener is down, or immediately when access is revoked.
